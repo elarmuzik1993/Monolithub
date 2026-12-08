@@ -10,8 +10,8 @@
   section FX. SYNTHS, DRUMS and TOOLS stay hidden until something is in them.
 - The look is the site's: `rgb(204, 0, 0)` on near-black, the M mark from the wordmark (recoloured once, into
   `res/`), Bebas Neue for headings, names, status and buttons, Inter for text. Both subset to Latin, ~290 KB.
-- Verified 2026-12-08 on Linux (cloud): 175 installer checks pass, and the built app installed a
-  release-shaped zip into a made-up home, then updated it 2.4.0 → 2.5.0 and replaced the bundle.
+- Verified 2026-12-08: 175 installer checks pass, the built app installed a release-shaped zip into a made-up
+  home and then updated it 2.4.0 → 2.5.0, and `build.yml` came back green on Windows and Linux.
 
 ## Next
 1. **Owner, first release:** tag `v1.0.0` and push the tag. `build.yml` builds the three systems and puts the
@@ -39,7 +39,7 @@
 - Bebas Neue has one weight and no lowercase, so strings drawn in it are written in capitals in the source.
 
 ## Known issues
-- No CI run yet: `build.yml` has never executed, so Windows and macOS are unbuilt and untested.
+- macOS is unbuilt and untested: `build.yml`'s Mac job runs only on a tag, a release or a `mac`-labelled PR.
 - `hub.json`'s `hub` block is empty until MONOLITHUB has a release, so the self-update is inert and no "a new
   MONOLITHUB is out" banner can appear. Correct, not a bug.
 - `res/` can't be rebuilt here: `make_assets.py` needs the wordmark from the website repo; `res/` is committed.
