@@ -1,0 +1,1068 @@
+#include "Installer.h"
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+ #include <shellapi.h>
+#else
+ #include <unistd.h>
+#endif
+
+namespace monolithub
+{
+juce::String kindName (Kind k)
+{
+    switch (k)
+    {
+        case Kind::vst3: return "VST3";
+        case Kind::au:   return "AU";
+        case Kind::lv2:  return "LV2";
+        case Kind::clap: return "CLAP";
+        case Kind::app:  return "APPS";
+    }
+    return {};
+}
+
+static juce::String extensionOf (Kind k)
+{
+    switch (k)
+    {
+        case Kind::vst3: return ".vst3";
+        case Kind::au:   return ".component";
+        case Kind::lv2:  return ".lv2";
+        case Kind::clap: return ".clap";
+        case Kind::app:
+           #if JUCE_MAC
+            return ".app";
+           #else
+            return {};
+           #endif
+    }
+    return {};
+}
+
+//======================================================================================================================
+Places Places::defaults (const juce::File& home)
+{
+    Places p;
+   #if JUCE_WINDOWS
+    // the plugins: where every DAW looks, C:\Program Files\Common Files\VST3 (MONOLITHUB asks Windows for the rights
+    // to write there, once); the user's own VST3 folder - which the plugin's own installer and README use, and which
+    // not every DAW scans - is looked at and moved out of. A made-up home (the tests): everything in it.
+    auto realHome = home == juce::File::getSpecialLocation (juce::File::userHomeDirectory);
+    auto local = realHome ? juce::File::getSpecialLocation (juce::File::windowsLocalAppData) : home.getChildFile ("AppData/Local");
+    auto common = realHome ? juce::File::getSpecialLocation (juce::File::globalApplicationsDirectory).getChildFile ("Common Files")
+                           : home.getChildFile ("Program Files/Common Files");
+    p.vst3 = common.getChildFile ("VST3");
+    p.clap = common.getChildFile ("CLAP");
+    p.alsoLook = { local.getChildFile ("Programs/Common/VST3"), local.getChildFile ("Programs/Common/CLAP") };
+    p.moveFrom = p.alsoLook;
+    p.apps = local.getChildFile ("Programs/Monolit Beatz");
+   #elif JUCE_MAC
+    auto plugins = home.getChildFile ("Library/Audio/Plug-Ins");
+    p.vst3 = plugins.getChildFile ("VST3");
+    p.au = plugins.getChildFile ("Components");
+    p.clap = plugins.getChildFile ("CLAP");
+    p.alsoLook = { juce::File ("/Library/Audio/Plug-Ins/VST3"), juce::File ("/Library/Audio/Plug-Ins/Components"),
+                   juce::File ("/Library/Audio/Plug-Ins/CLAP"), juce::File ("/Applications") };
+    p.apps = home.getChildFile ("Applications");
+   #else
+    p.vst3 = home.getChildFile (".vst3");
+    p.lv2 = home.getChildFile (".lv2");
+    p.clap = home.getChildFile (".clap");
+    p.alsoLook = { juce::File ("/usr/lib/vst3"), juce::File ("/usr/local/lib/vst3"), juce::File ("/usr/lib/lv2"),
+                   juce::File ("/usr/local/lib/lv2"), juce::File ("/usr/lib/clap") };
+    p.apps = home.getChildFile (".local/opt/monolit-beatz");
+    p.menuEntries = home.getChildFile (".local/share/applications");
+   #endif
+    p.useOwnFolders();
+    return p;
+}
+
+void Places::useOwnFolders()
+{
+    for (auto* f : { &vst3, &clap })
+        if (*f != juce::File() && f->getFileName() != ownFolder)
+        {
+            auto base = *f;
+            *f = base.getChildFile (ownFolder);
+            moveFrom.addIfNotAlreadyThere (base);
+            alsoLook.addIfNotAlreadyThere (base);
+        }
+}
+
+juce::File Places::systemFolderFor (Kind k)
+{
+   #if JUCE_MAC
+    switch (k)
+    {
+        case Kind::vst3: return juce::File ("/Library/Audio/Plug-Ins/VST3");
+        case Kind::au:   return juce::File ("/Library/Audio/Plug-Ins/Components");
+        case Kind::clap: return juce::File ("/Library/Audio/Plug-Ins/CLAP");
+        case Kind::lv2:                      // (not a format the Mac uses)
+        case Kind::app:  return {};          // (the programs go into ~/Applications, never a folder for all users)
+    }
+    return {};
+   #elif JUCE_LINUX
+    switch (k)
+    {
+        case Kind::vst3: return juce::File ("/usr/local/lib/vst3");
+        case Kind::lv2:  return juce::File ("/usr/local/lib/lv2");
+        case Kind::clap: return juce::File ("/usr/local/lib/clap");
+        case Kind::au:                       // (not a format Linux uses)
+        case Kind::app:  return {};
+    }
+    return {};
+   #else
+    juce::ignoreUnused (k);
+    return {};
+   #endif
+}
+
+juce::File Places::folderFor (Kind k) const
+{
+    switch (k)
+    {
+        case Kind::vst3: return vst3;
+        case Kind::au:   return au;
+        case Kind::lv2:  return lv2;
+        case Kind::clap: return clap;
+        case Kind::app:  return apps;
+    }
+    return {};
+}
+
+juce::Array<Kind> Places::kinds() const
+{
+    auto k = pluginKinds();
+    if (apps != juce::File())
+        k.add (Kind::app);
+    return k;
+}
+
+juce::Array<Kind> Places::pluginKinds() const
+{
+    juce::Array<Kind> k;
+    for (auto kind : { Kind::vst3, Kind::au, Kind::lv2, Kind::clap })
+        if (folderFor (kind) != juce::File())
+            k.add (kind);
+    return k;
+}
+
+//======================================================================================================================
+juce::String normalise (const juce::String& name)
+{
+    // letters and digits only, upper case, the umlauts as plain letters
+    juce::String out;
+    for (auto p = name.getCharPointer(); ! p.isEmpty();)
+    {
+        auto c = (juce::uint32) p.getAndAdvance();
+        if (c == 0xc4 || c == 0xe4) c = 'A';
+        else if (c == 0xd6 || c == 0xf6) c = 'O';
+        else if (c == 0xdc || c == 0xfc) c = 'U';
+        if (c >= 'a' && c <= 'z')
+            c = c - 'a' + 'A';
+        if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))
+            out << (char) c;
+    }
+    return out;
+}
+
+// the names a plugin's bundles may have: the name on the website ("Sledge Distortion"), the repository's ("Distortion")
+// and the names it had before it was renamed (hub.json's "was"), so an update takes the old bundles out instead of
+// leaving the DAW with two of them
+static juce::StringArray namesOf (const PluginInfo& p)
+{
+    juce::StringArray n;
+    auto addName = [&n] (const juce::String& s)
+    {
+        auto k = normalise (s);
+        if (k.isNotEmpty())
+            n.addIfNotAlreadyThere (k);
+    };
+    addName (p.name);
+    addName (p.id);
+    auto id = normalise (p.id);
+    if (id.endsWith ("VST") && id.length() > 3)
+        addName (id.dropLastCharacters (3));
+    for (auto& old : p.was)
+        addName (old);
+    return n;
+}
+
+// the text files in a bundle that say who made it and which version it is
+static juce::String metaText (const juce::File& bundle)
+{
+    juce::String t;
+    for (auto rel : { "Contents/Resources/moduleinfo.json", "Contents/moduleinfo.json", "Contents/Info.plist", "manifest.ttl" })
+    {
+        auto f = bundle.getChildFile (rel);
+        if (f.existsAsFile() && f.getSize() < 2000000)
+            t << f.loadFileAsString() << "\n";
+    }
+    if (bundle.isDirectory())   // the LV2's other .ttl files
+        for (auto& f : bundle.findChildFiles (juce::File::findFiles, false, "*.ttl"))
+            if (f.getSize() < 2000000)
+                t << f.loadFileAsString() << "\n";
+    return t;
+}
+
+bool isOurBundle (const juce::File& bundle)
+{
+    // what JUCE writes into a Monolit Beatz build: COMPANY_NAME "Monolit Beatz" and the bundle ids under
+    // com.monolitbeatz. (the repository address covers an LV2's manifest.ttl)
+    auto t = metaText (bundle);
+    return t.containsIgnoreCase ("Monolit Beatz") || t.containsIgnoreCase ("monolitbeatz")
+        || t.containsIgnoreCase ("elarmuzik");
+}
+
+juce::String bundleVersion (const juce::File& bundle)
+{
+    auto t = metaText (bundle);
+    // moduleinfo.json:  "Version": "2.5.0"        Info.plist:  <key>CFBundleShortVersionString</key> <string>2.5.0</string>
+    auto i = t.indexOf ("\"Version\"");
+    if (i >= 0)
+    {
+        auto rest = t.substring (i + 9).fromFirstOccurrenceOf ("\"", false, false);
+        auto v = rest.upToFirstOccurrenceOf ("\"", false, false).trim();
+        if (v.isNotEmpty() && v.length() < 24)
+            return v;
+    }
+    i = t.indexOf ("CFBundleShortVersionString");
+    if (i >= 0)
+    {
+        auto v = t.substring (i).fromFirstOccurrenceOf ("<string>", false, false).upToFirstOccurrenceOf ("</string>", false, false).trim();
+        if (v.isNotEmpty() && v.length() < 24)
+            return v;
+    }
+    return {};
+}
+
+//======================================================================================================================
+Installer::Installer (const juce::File& dataFolder, const Places& p) : data (dataFolder), places (p)
+{
+    data.createDirectory();
+    data.getChildFile ("downloads").deleteRecursively();
+}
+
+void Installer::setPlaces (const Places& p)
+{
+    const juce::ScopedLock sl (lock);
+    places = p;
+}
+
+void Installer::adoptRenamed (const std::vector<PluginInfo>& plugins)
+{
+    const juce::ScopedLock sl (lock);
+    auto m = loadManifest();
+    auto* o = m.getDynamicObject();
+    bool changed = false;
+    for (auto& p : plugins)
+        for (auto& old : p.was)
+            if (o != nullptr && ! o->hasProperty (p.id) && o->hasProperty (old))
+            {
+                o->setProperty (p.id, o->getProperty (old));
+                o->removeProperty (old);
+                changed = true;
+            }
+    if (changed)
+        saveManifest (m);
+}
+
+juce::var Installer::loadManifest() const
+{
+    auto v = juce::JSON::parse (getManifestFile());
+    return v.isObject() ? v : juce::var (new juce::DynamicObject());
+}
+
+void Installer::saveManifest (const juce::var& v) const
+{
+    getManifestFile().replaceWithText (juce::JSON::toString (v));
+}
+
+juce::Array<juce::File> Installer::lookIn (Kind k) const
+{
+    juce::Array<juce::File> dirs;
+    auto mine = places.folderFor (k);
+    if (mine != juce::File())
+        dirs.add (mine);
+    auto ext = extensionOf (k);
+    for (auto& d : places.alsoLook)
+        if (d.getFileName().trimCharactersAtStart (".").equalsIgnoreCase (ext.substring (1))
+            || (k == Kind::au && d.getFileName() == "Components")
+            || (k == Kind::app && d.getFileName() == "Applications")
+            || d.getFileName() == Places::ownFolder)
+            dirs.addIfNotAlreadyThere (d);
+    return dirs;
+}
+
+// the bundles in a plugin folder - also one or two folders deeper: the downloads hold a folder
+// (SledgeDistortion-2.5.0-macOS\Sledge Distortion.vst3), and whoever drags that whole folder into VST3 has the
+// plugin one level down. The DAW finds it there, so MONOLITHUB does too. (Not into the bundles themselves.)
+static juce::Array<juce::File> bundlesIn (const juce::File& dir, const juce::String& ext, int depth = 0)
+{
+    juce::Array<juce::File> found;
+    for (auto& f : dir.findChildFiles (juce::File::findFilesAndDirectories, false))
+    {
+        if (f.getFileName().endsWithIgnoreCase (ext))
+            found.add (f);
+        else if (depth < 2 && f.isDirectory() && ! f.isSymbolicLink())
+            found.addArray (bundlesIn (f, ext, depth + 1));
+    }
+    return found;
+}
+
+Installed Installer::find (const PluginInfo& p) const
+{
+    const juce::ScopedLock sl (lock);
+    Installed result;
+
+    // what MONOLITHUB installed itself, if it is still there
+    auto entry = loadManifest().getProperty (p.id, {});
+    if (auto* paths = entry.getProperty ("paths", {}).getArray())
+        for (auto& path : *paths)
+            if (juce::File (path.toString()).exists())
+                result.paths.addIfNotAlreadyThere (path.toString());
+    if (result.any())
+    {
+        result.byHub = true;
+        result.version = entry.getProperty ("version", {}).toString();
+        auto launch = entry.getProperty ("launch", {}).toString();
+        if (launch.isNotEmpty() && juce::File (launch).exists())
+            result.launch = launch;
+    }
+
+    // and what is in the folders under one of its names - put there by hand, or by the plugin's own installer
+    auto names = namesOf (p);
+    for (auto k : places.kinds())
+    {
+        if (extensionOf (k).isEmpty() || (k == Kind::app && ! p.isTool()))
+            continue;     // (programs are only found by name on the Mac, and only for the tools)
+        for (auto& dir : lookIn (k))
+            for (auto& f : bundlesIn (dir, extensionOf (k)))
+                if (names.contains (normalise (f.getFileNameWithoutExtension())) && ! result.paths.contains (f.getFullPathName())
+                     && isOurBundle (f))
+                {
+                    result.paths.add (f.getFullPathName());
+                    if (result.version.isEmpty())
+                        result.version = bundleVersion (f);
+                    if (k == Kind::app && result.launch.isEmpty())
+                        result.launch = f.getFullPathName();
+                }
+    }
+    return result;
+}
+
+//======================================================================================================================
+juce::Result runTool (const juce::StringArray& args, int timeoutMs)
+{
+    juce::ChildProcess cp;
+    if (! cp.start (args, juce::ChildProcess::wantStdErr | juce::ChildProcess::wantStdOut))
+        return juce::Result::fail ("Could not start " + args[0]);
+    auto out = cp.readAllProcessOutput();
+    if (! cp.waitForProcessToFinish (timeoutMs))
+    {
+        cp.kill();
+        return juce::Result::fail (args[0] + " took too long");
+    }
+    if (cp.getExitCode() != 0)
+        return juce::Result::fail (args[0] + ": " + out.trim().getLastCharacters (300));
+    return juce::Result::ok();
+}
+
+juce::Result download (const juce::String& url, const juce::File& to, const Progress& progress)
+{
+    if (juce::File::isAbsolutePath (url) || url.startsWith ("file:"))
+    {
+        auto src = juce::File::isAbsolutePath (url) ? juce::File (url) : juce::URL (url).getLocalFile();
+        return src.copyFileTo (to) ? juce::Result::ok() : juce::Result::fail ("File not found: " + src.getFullPathName());
+    }
+
+    int status = 0;
+    auto in = juce::URL (url).createInputStream (juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
+                                                     .withConnectionTimeoutMs (20000)
+                                                     .withNumRedirectsToFollow (10)
+                                                     .withStatusCode (&status));
+    if (in == nullptr)
+        return juce::Result::fail ("No connection (is the computer online?)");
+    if (status >= 400)
+        return juce::Result::fail ("The download is not there (the server answered " + juce::String (status) + ")");
+
+    to.deleteFile();
+    juce::FileOutputStream out (to);
+    if (! out.openedOk())
+        return juce::Result::fail ("Could not write " + to.getFullPathName());
+
+    auto total = in->getTotalLength();
+    juce::int64 got = 0;
+    juce::HeapBlock<char> buffer (65536);
+    for (;;)
+    {
+        auto n = in->read (buffer, 65536);
+        if (n <= 0)
+            break;
+        if (! out.write (buffer, (size_t) n))
+            return juce::Result::fail ("The disk is full?");
+        got += n;
+        auto mb = juce::String ((double) got / 1048576.0, 1) + " MB";
+        if (! progress (total > 0 ? 0.8 * (double) got / (double) total : -1.0,
+                        "Downloading " + (total > 0 ? mb + " / " + juce::String ((double) total / 1048576.0, 1) + " MB" : mb)))
+            return juce::Result::fail ("Stopped");
+    }
+    out.flush();
+    if (got == 0 || (total > 0 && got < total))
+        return juce::Result::fail ("The download broke off. Please try again.");
+    return juce::Result::ok();
+}
+
+juce::Result extract (const juce::File& archive, const juce::File& into)
+{
+    into.createDirectory();
+    auto name = archive.getFileName().toLowerCase();
+    if (name.endsWith (".tar.gz") || name.endsWith (".tgz"))
+        return runTool ({ "tar", "-xzf", archive.getFullPathName(), "-C", into.getFullPathName() });
+    if (name.endsWith (".zip"))
+    {
+       #if JUCE_MAC
+        // ditto keeps what the Mac needs (the bundles' signatures, links and rights)
+        return runTool ({ "/usr/bin/ditto", "-x", "-k", archive.getFullPathName(), into.getFullPathName() });
+       #else
+        juce::ZipFile zip (archive);
+        if (zip.getNumEntries() == 0)
+            return juce::Result::fail ("The download is not a zip that can be opened.");
+        return zip.uncompressTo (into, true);
+       #endif
+    }
+    return juce::Result::fail ("Unknown kind of download: " + archive.getFileName());
+}
+
+// the plugin bundles in what came out of the archive (not looking inside a bundle; the Mac's __MACOSX left out)
+static void findBundles (const juce::File& dir, const juce::Array<Kind>& kinds, juce::Array<std::pair<Kind, juce::File>>& found, int depth = 0)
+{
+    if (depth > 6)
+        return;
+    for (auto& f : dir.findChildFiles (juce::File::findFilesAndDirectories, false))
+    {
+        if (f.getFileName().startsWith ("__MACOSX") || f.getFileName().startsWith ("."))
+            continue;
+        bool isBundle = false;
+        for (auto k : kinds)
+            if (extensionOf (k).isNotEmpty() && f.getFileName().endsWithIgnoreCase (extensionOf (k)))
+            {
+                found.add ({ k, f });
+                isBundle = true;
+                break;
+            }
+        if (! isBundle && f.isDirectory())
+            findBundles (f, kinds, found, depth + 1);
+    }
+}
+
+bool moveOrCopy (const juce::File& from, const juce::File& to)
+{
+    if (from.moveFileTo (to))
+        return true;
+    if (from.isDirectory() ? from.copyDirectoryTo (to) : from.copyFileTo (to))
+    {
+        from.deleteRecursively();
+        return true;
+    }
+    return false;
+}
+
+bool canWriteIn (const juce::File& dir)
+{
+    if (! dir.isDirectory())
+        return false;
+    auto probe = dir.getNonexistentChildFile (".monolithub-probe", "");
+    if (! probe.create())
+        return false;
+    probe.deleteFile();
+    return true;
+}
+
+#if JUCE_WINDOWS
+// Windows: what MONOLITHUB may not do itself (write into C:\Program Files) it asks Windows to do with admin rights -
+// it starts itself once more "as administrator" (the Windows question) with --elevated-copy / --elevated-delete
+static bool runElevated (const juce::StringArray& args)
+{
+    auto exe = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getFullPathName();
+    juce::String params;
+    for (auto& a : args)
+        params << a.quoted() << " ";
+    SHELLEXECUTEINFOW sei {};
+    sei.cbSize = sizeof (sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+    sei.lpVerb = L"runas";
+    sei.lpFile = exe.toWideCharPointer();
+    sei.lpParameters = params.toWideCharPointer();
+    sei.nShow = SW_HIDE;
+    if (! ShellExecuteExW (&sei) || sei.hProcess == nullptr)
+        return false;     // (the question was answered with No)
+    WaitForSingleObject (sei.hProcess, 300000);
+    DWORD code = 1;
+    GetExitCodeProcess (sei.hProcess, &code);
+    CloseHandle (sei.hProcess);
+    return code == 0;
+}
+
+// asks Windows once to make the folder writable for this user (started "as administrator" with --elevated-grant)
+static bool grantFolder (const juce::File& dir)
+{
+    static juce::StringArray asked;      // (once a run per folder: a No is not asked again and again)
+    if (asked.contains (dir.getFullPathName()))
+        return false;
+    asked.add (dir.getFullPathName());
+    auto user = juce::SystemStats::getEnvironmentVariable ("USERDOMAIN", {});
+    user = (user.isNotEmpty() ? user + "\\" : juce::String()) + juce::SystemStats::getLogonName();
+    return runElevated ({ "--elevated-grant", dir.getFullPathName(), user }) && canWriteIn (dir);
+}
+
+static const char* deniedHint()
+{
+    return " Windows did not give MONOLITHUB the rights to write there (the question answered with No?). Try again,"
+           " or choose another folder under FOLDERS.";
+}
+#endif
+
+bool askForWriteRights (const juce::File& dir)
+{
+   #if JUCE_WINDOWS
+    return grantFolder (dir);
+   #else
+    juce::ignoreUnused (dir);
+    return false;
+   #endif
+}
+
+// (Mac, Linux) MONOLITHUB may delete the whole bundle itself: every folder in it is writable for us. A bundle an
+// installer put there "for all users" belongs to the system, even in a folder an administrator may write into
+// (/Library/Audio/Plug-Ins/Components): deleting it plainly would only half empty it
+static bool canDeleteTree (const juce::File& f)
+{
+   #if JUCE_WINDOWS
+    juce::ignoreUnused (f);
+    return true;
+   #else
+    if (! f.isDirectory() || f.isSymbolicLink())
+        return true;
+    if (::access (f.getFullPathName().toRawUTF8(), W_OK) != 0)
+        return false;
+    for (auto& d : f.findChildFiles (juce::File::findDirectories, true))
+        if (! d.isSymbolicLink() && ::access (d.getFullPathName().toRawUTF8(), W_OK) != 0)
+            return false;
+    return true;
+   #endif
+}
+
+static bool mayDelete (const juce::File& f)
+{
+    return canWriteIn (f.getParentDirectory()) && canDeleteTree (f);
+}
+
+// puts a bundle in place of target - in a folder MONOLITHUB may not write into: with admin rights (Windows: UAC,
+// Mac: the password window, Linux: pkexec)
+static juce::Result placeBundle (const juce::File& bundle, const juce::File& target)
+{
+    auto dest = target.getParentDirectory();
+    dest.createDirectory();
+    if (canWriteIn (dest) && (! target.exists() || canDeleteTree (target)))
+    {
+        if (target.exists() && ! target.deleteRecursively())
+            return juce::Result::fail ("The old " + target.getFileName() + " could not be replaced. Is a DAW open that uses it? Close it and try again.");
+        if (! moveOrCopy (bundle, target))
+            return juce::Result::fail ("Could not put " + target.getFileName() + " into " + dest.getFullPathName() + ".");
+        return juce::Result::ok();
+    }
+   #if JUCE_WINDOWS
+    if (grantFolder (dest))
+        return placeBundle (bundle, target);
+    if (runElevated ({ "--elevated-copy", bundle.getFullPathName(), target.getFullPathName() }) && target.exists())
+        return juce::Result::ok();
+    return juce::Result::fail ("Could not put " + target.getFileName() + " into " + dest.getFullPathName() + "." + deniedHint());
+   #else
+    // a folder for all users (chosen under FOLDERS): copied there with the administrator's permission - the Mac's
+    // password window (the paths as AppleScript's quoted form) or pkexec (the paths as arguments): no quoting can break it
+    auto failed = juce::Result::fail ("Could not put " + target.getFileName() + " into " + dest.getFullPathName()
+                                      + " (the password not given?). Try again, or choose another folder under FOLDERS.");
+   #if JUCE_MAC
+    auto lit = [] (const juce::String& t) { return "\"" + t.replace ("\\", "\\\\").replace ("\"", "\\\"") + "\""; };
+    auto q = [&] (const juce::File& f) { return "quoted form of " + lit (f.getFullPathName()); };
+    auto cmd = lit ("/bin/mkdir -p ") + " & " + q (dest) + " & " + lit (" && /bin/rm -rf ") + " & " + q (target)
+             + " & " + lit (" && /bin/cp -R ") + " & " + q (bundle) + " & " + lit (" ") + " & " + q (target)
+             + " & " + lit (" && (/usr/bin/xattr -dr com.apple.quarantine ") + " & " + q (target) + " & " + lit (" || true)");
+    auto script = "do shell script " + cmd + " with prompt " + lit ("MONOLITHUB wants to install " + target.getFileNameWithoutExtension()
+                                                                     + " into a folder for all users.")
+                  + " with administrator privileges";
+    auto r = runTool ({ "/usr/bin/osascript", "-e", script }, 300000);
+   #else
+    auto r = runTool ({ "pkexec", "/bin/sh", "-c", "mkdir -p \"$1\" && rm -rf \"$2\" && cp -R \"$3\" \"$2\"", "sh",
+                        dest.getFullPathName(), target.getFullPathName(), bundle.getFullPathName() }, 300000);
+   #endif
+    return r.wasOk() && target.exists() ? juce::Result::ok() : failed;
+   #endif
+}
+
+static bool deleteBundle (const juce::File& f)
+{
+    if (! f.exists())
+        return true;
+    if (mayDelete (f))
+        return f.deleteRecursively();
+   #if JUCE_WINDOWS
+    if (grantFolder (f.getParentDirectory()))
+        return f.deleteRecursively();
+    return runElevated ({ "--elevated-delete", f.getFullPathName() }) && ! f.exists();
+   #else
+    return false;     // (not even tried: that would empty the bundle; the remove asks for the password)
+   #endif
+}
+
+// the folder a download came in (SledgeDistortion-2.5.0-Windows inside VST3): once its plugin is gone and only the
+// readme and licence are left, it goes too - never one of the plugin folders themselves, never a folder with
+// anything else in it
+static void removeEmptyWrapper (const juce::File& dir, const Places& pl)
+{
+    juce::Array<juce::File> roots (pl.alsoLook);
+    for (auto k : pl.kinds())
+        roots.add (pl.folderFor (k));
+    bool inside = false;
+    for (auto& r : roots)
+    {
+        if (r == juce::File() || dir == r)
+            continue;
+        if (r.isAChildOf (dir))
+            return;     // (a folder above a plugin folder: never)
+        if (dir.isAChildOf (r))
+            inside = true;
+    }
+    for (auto& r : roots)
+        if (dir == r)
+            return;
+    if (! inside || ! dir.isDirectory())
+        return;
+    static const char* leftovers[] = { "README", "LICENSE", "THIRD-PARTY-NOTICES", "install.sh", "uninstall.sh",
+                                       "vc_redist", ".DS_Store" };
+    for (auto& c : dir.findChildFiles (juce::File::findFilesAndDirectories, false))
+    {
+        bool known = false;
+        for (auto* l : leftovers)
+            known = known || c.getFileName().startsWithIgnoreCase (l);
+        if (! known)
+            return;
+    }
+    if (! dir.deleteRecursively())
+    {
+       #if JUCE_WINDOWS
+        runElevated ({ "--elevated-delete", dir.getFullPathName() });
+       #endif
+    }
+}
+
+juce::Result elevatedCommand (const juce::StringArray& args)
+{
+    auto i = args.indexOf ("--elevated-copy");
+    if (i >= 0)
+    {
+        juce::File from (args[i + 1]), to (args[i + 2]);
+        if (to.exists() && ! to.deleteRecursively())
+            return juce::Result::fail ("in use");
+        to.getParentDirectory().createDirectory();
+        return (from.isDirectory() ? from.copyDirectoryTo (to) : from.copyFileTo (to)) ? juce::Result::ok() : juce::Result::fail ("copy");
+    }
+    i = args.indexOf ("--elevated-grant");
+    if (i >= 0)
+    {
+        // the folder made writable for this user, for good (its contents too): one question, then never again
+        juce::File dir (args[i + 1]);
+        dir.createDirectory();
+        juce::ChildProcess cp;
+        if (! cp.start (juce::StringArray { "icacls", dir.getFullPathName(), "/grant", args[i + 2] + ":(OI)(CI)M", "/T", "/Q" }))
+            return juce::Result::fail ("icacls");
+        cp.waitForProcessToFinish (120000);
+        return cp.getExitCode() == 0 ? juce::Result::ok() : juce::Result::fail ("icacls " + juce::String (cp.getExitCode()));
+    }
+    i = args.indexOf ("--elevated-delete");
+    if (i >= 0)
+        return juce::File (args[i + 1]).deleteRecursively() ? juce::Result::ok() : juce::Result::fail ("delete");
+    return juce::Result::fail ("unknown");
+}
+
+// a tool's program in what came out of the archive: Windows its .exe, Linux an executable file (the one named like
+// the tool first); not inside the plugins' bundles (they are gone by then)
+static juce::File findProgram (const juce::File& dir, const juce::String& name)
+{
+    juce::Array<juce::File> found;
+    for (auto& f : dir.findChildFiles (juce::File::findFiles, true))
+    {
+        if (f.getFullPathName().contains ("__MACOSX"))
+            continue;
+       #if JUCE_WINDOWS
+        if (f.hasFileExtension (".exe") && ! f.getFileName().startsWithIgnoreCase ("vc_redist"))
+            found.add (f);
+       #else
+        auto ext = f.getFileExtension().toLowerCase();
+        if (ext.isNotEmpty() && ext != ".x86_64" && ext != ".bin")
+            continue;     // (README.md, .so, .png ...: not the program)
+        if (::access (f.getFullPathName().toRawUTF8(), X_OK) == 0 || normalise (f.getFileNameWithoutExtension()) == normalise (name))
+            found.add (f);
+       #endif
+    }
+    for (auto& f : found)
+        if (normalise (f.getFileNameWithoutExtension()) == normalise (name))
+            return f;
+    return found.isEmpty() ? juce::File() : found[0];
+}
+
+static juce::String inUseHint()
+{
+    return " Is a DAW open that uses it? Close it and try again.";
+}
+
+bool Installer::makeWritable (const juce::File& dir) const
+{
+    if (dir.createDirectory() && canWriteIn (dir))
+        return true;
+   #if JUCE_WINDOWS
+    return grantFolder (dir);
+   #else
+    return false;
+   #endif
+}
+
+// the kind of a bundle in a folder of moveFrom, and so the folder it belongs into now
+static juce::File newHomeOf (const Places& pl, const juce::File& f)
+{
+    if (! pl.moveFrom.contains (f.getParentDirectory()))
+        return {};
+    for (auto k : pl.pluginKinds())
+        if (f.getFileName().endsWithIgnoreCase (extensionOf (k)) && pl.folderFor (k) != f.getParentDirectory())
+            return pl.folderFor (k);
+    return {};
+}
+
+bool Installer::needsMove (const PluginInfo& p) const
+{
+    const juce::ScopedLock sl (lock);
+    auto entry = loadManifest().getProperty (p.id, {});
+    if (auto* paths = entry.getProperty ("paths", {}).getArray())
+        for (auto& path : *paths)
+            if (juce::File (path.toString()).exists() && newHomeOf (places, juce::File (path.toString())) != juce::File())
+                return true;
+    return false;
+}
+
+juce::Result Installer::move (const PluginInfo& p)
+{
+    Places pl;
+    juce::var m;
+    {
+        const juce::ScopedLock sl (lock);
+        pl = places;
+        m = loadManifest();
+    }
+    auto entry = m.getProperty (p.id, {});
+    auto* paths = entry.getProperty ("paths", {}).getArray();
+    if (paths == nullptr)
+        return juce::Result::ok();
+    juce::Array<juce::var> now;
+    juce::Result result = juce::Result::ok();
+    for (auto& path : *paths)
+    {
+        juce::File f (path.toString());
+        auto dest = f.exists() ? newHomeOf (pl, f) : juce::File();
+        if (dest == juce::File() || result.failed())
+        {
+            now.add (path);
+            continue;
+        }
+        auto target = dest.getChildFile (f.getFileName());
+        result = placeBundle (f, target);
+        if (result.wasOk())
+        {
+            f.deleteRecursively();     // (a copy across drives leaves the old one)
+            now.add (target.getFullPathName());
+        }
+        else
+            now.add (path);
+    }
+    {
+        const juce::ScopedLock sl (lock);
+        auto fresh = loadManifest();
+        if (auto* o = fresh.getProperty (p.id, {}).getDynamicObject())
+            o->setProperty ("paths", now);
+        saveManifest (fresh);
+    }
+    return result;
+}
+
+static juce::Result deleteWithPermission (const juce::StringArray& paths, const juce::String& name);
+
+juce::Result Installer::install (const PluginInfo& p, const Progress& progress)
+{
+    auto file = p.fileFor (thisSystem());
+    if (file.isEmpty())
+        return juce::Result::fail (p.name + " has no download for this system yet.");
+
+    Places pl;
+    {
+        const juce::ScopedLock sl (lock);
+        pl = places;
+    }
+    auto before = find (p);
+
+    auto work = data.getChildFile ("downloads").getChildFile (juce::File::createLegalFileName (p.id));
+    work.deleteRecursively();
+    work.createDirectory();
+    struct Cleanup { juce::File f; ~Cleanup() { f.deleteRecursively(); } } cleanup { work };
+
+    auto archive = work.getChildFile (juce::File::createLegalFileName (file.name.isNotEmpty() ? file.name
+                                                                                              : juce::URL (file.url).getFileName()));
+    if (! progress (0.0, "Downloading"))
+        return juce::Result::fail ("Stopped");
+    auto r = download (file.url, archive, progress);
+    if (r.failed())
+        return r;
+
+    if (! progress (0.85, "Unpacking"))
+        return juce::Result::fail ("Stopped");
+    auto unpacked = work.getChildFile ("x");
+    r = extract (archive, unpacked);
+    if (r.failed())
+        return juce::Result::fail ("Could not unpack the download: " + r.getErrorMessage());
+
+    // the plugins' bundles (and on the Mac a tool's .app); a plugin's own standalone app is left out
+    juce::Array<std::pair<Kind, juce::File>> bundles;
+    findBundles (unpacked, p.isTool() ? pl.kinds() : pl.pluginKinds(), bundles);
+    if (bundles.isEmpty() && ! p.isTool())
+        return juce::Result::fail ("There is no plugin for this system in the download.");
+
+    if (! progress (0.92, "Installing"))
+        return juce::Result::fail ("Stopped");
+
+    juce::StringArray installed;
+    bool newAu = false;
+    for (auto& [kind, bundle] : bundles)
+    {
+        auto target = pl.folderFor (kind).getChildFile (bundle.getFileName());
+        auto placed = placeBundle (bundle, target);
+        if (placed.failed())
+            return placed;
+       #if JUCE_MAC
+        runTool ({ "/usr/bin/xattr", "-dr", "com.apple.quarantine", target.getFullPathName() });
+        newAu = newAu || kind == Kind::au;
+       #endif
+        installed.add (target.getFullPathName());
+    }
+    // a tool's program on Windows and Linux: its folder (what is left of the download's folder once the plugins are
+    // out) goes into the programs folder; on Linux with an entry in the applications menu
+    juce::String launch;
+   #if JUCE_MAC
+    for (auto& [kind, bundle] : bundles)
+        if (kind == Kind::app && launch.isEmpty())
+            launch = pl.apps.getChildFile (bundle.getFileName()).getFullPathName();
+   #else
+    if (p.isTool())
+    {
+        auto program = findProgram (unpacked, p.name);
+        if (program.existsAsFile())
+        {
+            auto dest = pl.apps;
+            if (! dest.createDirectory() || ! canWriteIn (dest))
+                return juce::Result::fail ("MONOLITHUB may not write into " + dest.getFullPathName() + ". Choose another folder under FOLDERS.");
+            auto target = dest.getChildFile (juce::File::createLegalFileName (p.name));
+            if (target.exists() && ! target.deleteRecursively())
+                return juce::Result::fail ("The old " + p.name + " could not be replaced. Is it still open? Close it and try again.");
+            auto from = program.getParentDirectory();
+            bool ok = from == unpacked ? (target.createDirectory() && [&]
+                                         {
+                                             for (auto& c : from.findChildFiles (juce::File::findFilesAndDirectories, false))
+                                                 if (! moveOrCopy (c, target.getChildFile (c.getFileName())))
+                                                     return false;
+                                             return true;
+                                         }())
+                                       : moveOrCopy (from, target);
+            if (! ok)
+                return juce::Result::fail ("Could not put " + p.name + " into " + dest.getFullPathName() + ".");
+            auto exe = target.getChildFile (program.getFileName());
+            installed.add (target.getFullPathName());
+            launch = exe.getFullPathName();
+           #if JUCE_LINUX || JUCE_BSD
+            exe.setExecutePermission (true);
+            if (pl.menuEntries != juce::File() && pl.menuEntries.createDirectory())
+            {
+                auto icons = target.findChildFiles (juce::File::findFiles, true, "*.png");
+                auto entry = pl.menuEntries.getChildFile ("monolitbeatz-" + juce::File::createLegalFileName (p.id).toLowerCase() + ".desktop");
+                entry.replaceWithText ("[Desktop Entry]\nType=Application\nName=" + p.name + "\nComment=" + p.subtitle
+                                       + "\nExec=\"" + exe.getFullPathName() + "\"\n"
+                                       + (icons.isEmpty() ? juce::String() : "Icon=" + icons[0].getFullPathName() + "\n")
+                                       + "Categories=AudioVideo;Audio;\nTerminal=false\n");
+                installed.add (entry.getFullPathName());
+            }
+           #endif
+        }
+    }
+   #endif
+    if (installed.isEmpty())
+        return juce::Result::fail ("There is nothing for this system in the download.");
+
+   #if JUCE_MAC
+    if (newAu)   // so Logic and GarageBand see the new AU right away
+        runTool ({ "/usr/bin/killall", "-9", "AudioComponentRegistrar" });
+   #endif
+    juce::ignoreUnused (newAu);
+
+    // what was there before and is not part of the new one (a bundle that got a new name, a copy right in VST3 or one
+    // an installer put into a folder for all users): out - what MONOLITHUB may not delete itself with the
+    // administrator's permission
+    juce::StringArray locked;
+    for (auto& old : before.paths)
+        if (! installed.contains (old))
+        {
+            juce::File f (old);
+            auto parent = f.getParentDirectory();
+            if (deleteBundle (f))
+                removeEmptyWrapper (parent, pl);
+            else if (f.exists() && ! f.getFileName().endsWith (".app") && ! f.getFileName().endsWith (".desktop"))
+                locked.add (old);
+        }
+    juce::String leftOver;
+    if (! locked.isEmpty())
+    {
+        auto res = deleteAsAdmin ? deleteAsAdmin (locked, p.name) : deleteWithPermission (locked, p.name);
+        juce::ignoreUnused (res);
+        for (auto& old : locked)
+            if (juce::File (old).exists())
+                leftOver = old;
+    }
+
+    {
+        const juce::ScopedLock sl (lock);
+        auto m = loadManifest();
+        auto* e = new juce::DynamicObject();
+        e->setProperty ("version", p.version);
+        e->setProperty ("file", file.name);
+        e->setProperty ("installed", juce::Time::getCurrentTime().toISO8601 (true));
+        juce::Array<juce::var> paths;
+        for (auto& s : installed)
+            paths.add (s);
+        e->setProperty ("paths", paths);
+        if (launch.isNotEmpty())
+            e->setProperty ("launch", launch);
+        m.getDynamicObject()->setProperty (p.id, juce::var (e));
+        saveManifest (m);
+    }
+    progress (1.0, "Installed");
+    if (leftOver.isNotEmpty())
+        return juce::Result::fail ("Installed, but an old copy is still in " + juce::File (leftOver).getParentDirectory().getFullPathName()
+                                   + " (the permission not given?) - your DAW sees it twice. Press REINSTALL and allow it, or delete it there.");
+    return juce::Result::ok();
+}
+
+bool Installer::needsAdmin (const juce::StringArray& paths)
+{
+    for (auto& path : paths)
+    {
+        juce::File f (path);
+        if (f.exists() && ! mayDelete (f))
+            return true;
+    }
+    return false;
+}
+
+// the system's own way to delete with the administrator's permission; the paths are bundles in the plugin folders
+static juce::Result deleteWithPermission (const juce::StringArray& paths, const juce::String& name)
+{
+    juce::ignoreUnused (name);   // (only the Mac's window names it)
+   #if JUCE_WINDOWS
+    // an elevated PowerShell (the UAC question) deletes them; the command goes in encoded, so no quoting can break it
+    juce::StringArray quoted;
+    for (auto& p : paths)
+        quoted.add ("'" + p.replace ("'", "''") + "'");
+    auto inner = "$ErrorActionPreference='Stop'; Remove-Item -LiteralPath " + quoted.joinIntoString (",") + " -Recurse -Force";
+    auto utf16 = inner.toUTF16();
+    auto bytes = juce::CharPointer_UTF16::getBytesRequiredFor (inner.getCharPointer());
+    auto encoded = juce::Base64::toBase64 (utf16.getAddress(), bytes);
+    return runTool ({ "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                      "$p = Start-Process -FilePath powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden "
+                      "-ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','" + encoded + "'; exit $p.ExitCode" },
+                    300000);
+   #elif JUCE_MAC
+    // the Mac's password window (AppleScript's "with administrator privileges")
+    auto lit = [] (const juce::String& t) { return "\"" + t.replace ("\\", "\\\\").replace ("\"", "\\\"") + "\""; };
+    juce::String cmd = lit ("/bin/rm -rf");
+    for (auto& p : paths)
+        cmd << " & \" \" & quoted form of " << lit (p);
+    auto script = "do shell script " + cmd + " with prompt " + lit ("MONOLITHUB wants to remove " + name + " from a folder for all users.")
+                  + " with administrator privileges";
+    return runTool ({ "/usr/bin/osascript", "-e", script }, 300000);
+   #else
+    juce::StringArray args { "pkexec", "/bin/rm", "-rf", "--" };
+    args.addArray (paths);
+    return runTool (args, 300000);
+   #endif
+}
+
+juce::Result Installer::remove (const PluginInfo& p)
+{
+    auto found = find (p);
+    juce::StringArray stuck;
+    for (auto& path : found.paths)
+    {
+        juce::File f (path);
+        if (! f.exists())
+            continue;
+        // (in a folder it may not change, plainly not even tried: that would empty the bundle and leave its shell
+        // behind - on Windows the folder is made writable once (the UAC question), elsewhere the step below asks)
+        if (! deleteBundle (f))
+            stuck.add (f.getFullPathName());
+    }
+
+    // what is left in a folder it may not change: with the administrator's permission - but only bundles of ours that
+    // lie right in one of the plugin or program folders it looks in (never anything else)
+    juce::StringArray locked;
+    for (auto& path : stuck)
+    {
+        juce::File f (path);
+        if (mayDelete (f))
+            continue;
+        bool inPlace = false;
+        for (auto k : places.kinds())
+            for (auto& dir : lookIn (k))
+                if ((f.getParentDirectory() == dir || f.isAChildOf (dir)) && extensionOf (k).isNotEmpty()
+                    && f.getFileName().endsWithIgnoreCase (extensionOf (k)))
+                    inPlace = true;
+        if (inPlace)
+            locked.add (path);
+    }
+    juce::String adminError;
+    if (! locked.isEmpty())
+    {
+        auto r = deleteAsAdmin ? deleteAsAdmin (locked, p.name) : deleteWithPermission (locked, p.name);
+        if (r.failed())
+            adminError = r.getErrorMessage();
+        for (auto& path : locked)
+            if (! juce::File (path).exists())
+                stuck.removeString (path);
+    }
+
+    {
+        const juce::ScopedLock sl (lock);
+        auto m = loadManifest();
+        m.getDynamicObject()->removeProperty (p.id);
+        saveManifest (m);
+    }
+    if (! stuck.isEmpty())
+    {
+        auto f = juce::File (stuck[0]);
+        if (! mayDelete (f))
+            return juce::Result::fail ("Not removed: " + f.getFileName() + " is in " + f.getParentDirectory().getFullPathName()
+                                       + ", a folder for all users, and the permission to change it was not given"
+                                       + (adminError.isNotEmpty() ? " (" + adminError.getLastCharacters (120) + ")" : juce::String())
+                                       + ". Try again and allow it, or delete it there by hand.");
+        return juce::Result::fail ("Could not delete " + stuck.joinIntoString (", ") + "." + inUseHint());
+    }
+    return juce::Result::ok();
+}
+} // namespace monolithub

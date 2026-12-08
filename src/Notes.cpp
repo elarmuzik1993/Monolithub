@@ -1,0 +1,243 @@
+#include "Notes.h"
+#include "Look.h"
+
+namespace monolithub
+{
+// one line of Markdown, with **bold**, `code` and [text](link) inside
+static void appendInline (juce::AttributedString& as, const juce::String& line, const juce::Font& normal, const juce::Font& bold,
+                          const juce::Font& code, juce::Colour colour)
+{
+    juce::String run;
+    bool inBold = false;
+    auto flush = [&] (const juce::Font& f, juce::Colour c)
+    {
+        if (run.isNotEmpty())
+            as.append (run, f, c);
+        run.clear();
+    };
+    for (int i = 0; i < line.length();)
+    {
+        auto rest = line.substring (i);
+        if (rest.startsWith ("**"))
+        {
+            flush (inBold ? bold : normal, colour);
+            inBold = ! inBold;
+            i += 2;
+            continue;
+        }
+        if (rest.startsWith ("`") && rest.indexOfChar (1, '`') > 0)
+        {
+            flush (inBold ? bold : normal, colour);
+            auto end = rest.indexOfChar (1, '`');
+            run = rest.substring (1, end);
+            flush (code, colours::silver);
+            i += end + 1;
+            continue;
+        }
+        if (rest.startsWith ("[") && rest.indexOf ("](") > 0 && rest.indexOfChar (rest.indexOf ("]("), ')') > 0)
+        {
+            auto close = rest.indexOf ("](");
+            flush (inBold ? bold : normal, colour);
+            run = rest.substring (1, close);
+            flush (inBold ? bold : normal, colours::red);
+            i += rest.indexOfChar (close, ')') + 1;
+            continue;
+        }
+        run << rest.substring (0, 1);
+        ++i;
+    }
+    flush (inBold ? bold : normal, colour);
+}
+
+static juce::String niceDate (const juce::String& iso)
+{
+    if (iso.length() < 10)
+        return {};
+    auto t = juce::Time::fromISO8601 (iso);
+    return t.toMilliseconds() > 0 ? t.formatted ("%d %b %Y") : iso.substring (0, 10);
+}
+
+juce::AttributedString notesText (const std::vector<NotesEntry>& entries)
+{
+    using namespace colours;
+    auto& look = Look::get();
+    auto body = look.sans (15.5f), bodyBold = look.sans (15.5f, 2), code = look.sans (14.0f, 1);
+    juce::AttributedString as;
+    as.setWordWrap (juce::AttributedString::byWord);
+    as.setLineSpacing (3.0f);
+
+    bool firstEntry = true;
+    for (auto& e : entries)
+    {
+        if (! firstEntry)
+            as.append ("\n\n", body, text);
+        firstEntry = false;
+        if (entries.size() > 1 || e.from.isNotEmpty())
+        {
+            as.append (e.name, look.display (26.0f), text);
+            if (e.from.isNotEmpty())
+                as.append ("   V" + e.from + "  >  V" + e.to, look.display (19.0f), red);
+            else if (e.to.isNotEmpty())
+                as.append ("   V" + e.to, look.display (19.0f), red);
+            as.append ("\n", body, text);
+        }
+        if (e.notes.empty())
+        {
+            as.append ("\nNo notes for this version.", body, muted);
+            continue;
+        }
+        for (auto& r : e.notes)
+        {
+            auto isNew = e.installed.isNotEmpty() && compareVersions (r.version, e.installed) > 0;
+            as.append ("\n", body, text);
+            as.append ("V" + r.version, look.display (21.0f), red);
+            auto d = niceDate (r.date);
+            if (d.isNotEmpty())
+                as.append ("   " + d.toUpperCase(), look.display (16.0f), muted);
+            if (isNew)
+                as.append ("   NEW", look.display (16.0f), warn);
+            as.append ("\n", body, text);
+
+            auto lines = juce::StringArray::fromLines (r.notes.trim().isEmpty() ? juce::String ("(no notes written for this version)") : r.notes);
+            bool lastEmpty = false;
+            for (auto line : lines)
+            {
+                line = line.trimEnd();
+                auto t = line.trimStart();
+                if (t.isEmpty())
+                {
+                    if (! lastEmpty)
+                        as.append ("\n", look.sans (8.0f), text);
+                    lastEmpty = true;
+                    continue;
+                }
+                lastEmpty = false;
+                if (t.startsWith ("#"))
+                {
+                    auto h = t.trimCharactersAtStart ("# ");
+                    if (h == r.version || h == "v" + r.version)
+                        continue;   // (the version's own heading: shown above already)
+                    appendInline (as, h, bodyBold, bodyBold, code, text);
+                }
+                else if (t.startsWith ("- ") || t.startsWith ("* ") || t.startsWith (juce::String::fromUTF8 ("\xe2\x80\xa2 ")))
+                {
+                    auto indent = line.length() - t.length() >= 2 ? "      " : "  ";
+                    as.append (juce::String (indent) + juce::String::fromUTF8 ("\xe2\x80\xa2  "), body, red);
+                    appendInline (as, t.substring (2).trimStart(), body, bodyBold, code, silver);
+                }
+                else
+                    appendInline (as, t, body, bodyBold, code, silver);
+                as.append ("\n", body, text);
+            }
+        }
+    }
+    return as;
+}
+
+//======================================================================================================================
+namespace
+{
+    class NotesText : public juce::Component
+    {
+    public:
+        explicit NotesText (juce::AttributedString s) : as (std::move (s)) {}
+
+        void layoutFor (int width)
+        {
+            layout.createLayout (as, (float) width);
+            setSize (width, (int) std::ceil (layout.getHeight()) + 24);
+        }
+
+        void paint (juce::Graphics& g) override { layout.draw (g, getLocalBounds().toFloat()); }
+
+    private:
+        juce::AttributedString as;
+        juce::TextLayout layout;
+    };
+
+    class NotesPanel : public juce::Component
+    {
+    public:
+        NotesPanel (const juce::String& t, const std::vector<NotesEntry>& entries, juce::PropertiesFile* s)
+            : title (t), text (notesText (entries)), settings (s)
+        {
+            if (settings != nullptr)
+            {
+                addAndMakeVisible (afterUpdate);
+                afterUpdate.setMouseCursor (juce::MouseCursor::PointingHandCursor);
+                afterUpdate.setToggleState (settings->getBoolValue (notesAfterUpdateKey, true), juce::dontSendNotification);
+                afterUpdate.onClick = [this]
+                {
+                    settings->setValue (notesAfterUpdateKey, afterUpdate.getToggleState());
+                    settings->saveIfNeeded();
+                };
+            }
+            addAndMakeVisible (viewport);
+            viewport.setViewedComponent (&text, false);
+            viewport.setScrollBarsShown (true, false);
+            viewport.setSingleStepSizes (0, 30);
+            addAndMakeVisible (close);
+            styleButton (close, "solid");
+            close.onClick = [this]
+            {
+                if (auto* dw = findParentComponentOfClass<juce::DialogWindow>())
+                    dw->exitModalState (0);
+            };
+            if (entries.size() == 1)
+                subtitle = entries[0].from.isNotEmpty() ? "Updated just now - what is new since your version" : entries[0].name;
+            else
+                subtitle = juce::String ((int) entries.size()) + " plugins updated";
+            setSize (720, 640);
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            using namespace colours;
+            auto& look = Look::get();
+            g.fillAll (bg);
+            g.setColour (red);
+            g.setFont (look.display (26.0f).withExtraKerningFactor (0.1f));
+            g.drawText (title, 24, 14, getWidth() - 48, 28, juce::Justification::centredLeft);
+            g.setColour (muted);
+            g.setFont (look.sans (14.0f));
+            g.drawText (subtitle, 24, 42, getWidth() - 48, 20, juce::Justification::centredLeft);
+            g.setColour (line);
+            g.fillRect (0, 70, getWidth(), 1);
+            g.fillRect (0, getHeight() - 64, getWidth(), 1);
+        }
+
+        void resized() override
+        {
+            viewport.setBounds (getLocalBounds().withTrimmedTop (71).withTrimmedBottom (65).reduced (24, 0));
+            text.layoutFor (viewport.getWidth() - viewport.getScrollBarThickness() - 8);
+            auto bottom = getLocalBounds().removeFromBottom (64).reduced (24, 14);
+            close.setBounds (bottom.removeFromRight (120));
+            bottom.removeFromRight (16);
+            if (afterUpdate.isVisible())
+                afterUpdate.setBounds (bottom);
+        }
+
+    private:
+        juce::String title, subtitle;
+        NotesText text;
+        juce::Viewport viewport;
+        juce::TextButton close { "CLOSE" };
+        juce::PropertiesFile* settings;
+        juce::ToggleButton afterUpdate { "Show after every update" };
+    };
+} // namespace
+
+void showReleaseNotes (juce::Component* centreAround, const juce::String& title, const std::vector<NotesEntry>& entries,
+                       juce::PropertiesFile* settings)
+{
+    juce::DialogWindow::LaunchOptions o;
+    o.content.setOwned (new NotesPanel (title, entries, settings));
+    o.dialogTitle = title;
+    o.dialogBackgroundColour = colours::bg;
+    o.escapeKeyTriggersCloseButton = true;
+    o.useNativeTitleBar = true;
+    o.resizable = true;
+    o.componentToCentreAround = centreAround;
+    o.launchAsync();
+}
+} // namespace monolithub

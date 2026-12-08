@@ -1,0 +1,505 @@
+// The installer's tests: a made-up plugin "Test Distortion" in archives like the real Monolit Beatz releases (a
+// folder with the bundles, the licence and a README, zipped or as .tar.gz), installed into a made-up home, found,
+// updated, found again without installed.json, renamed, stopped halfway and removed. No internet needed; runs on
+// Windows, the Mac and Linux.
+#include "Catalog.h"
+#include "Installer.h"
+#include <iostream>
+#if ! JUCE_WINDOWS
+ #include <unistd.h>
+ #include <sys/stat.h>
+#endif
+
+using namespace monolithub;
+
+static int failures = 0, checks = 0;
+#define CHECK(cond) do { ++checks; if (! (cond)) { ++failures; std::cout << "FAILED line " << __LINE__ << ": " #cond << std::endl; } } while (0)
+#define CHECK_OK(result) do { auto _r = (result); ++checks; if (_r.failed()) { ++failures; std::cout << "FAILED line " << __LINE__ << ": " << _r.getErrorMessage() << std::endl; } } while (0)
+
+static void write (const juce::File& f, const juce::String& text)
+{
+    f.getParentDirectory().createDirectory();
+    f.replaceWithText (text);
+}
+
+// one bundle in the shape JUCE builds them, with the version and maker where JUCE puts them
+static void makeBundle (const juce::File& dir, const juce::String& file, Kind kind, const juce::String& version, bool ours = true)
+{
+    auto vendor = ours ? juce::String ("Monolit Beatz") : juce::String ("Someone Else");
+    auto b = dir.getChildFile (file);
+    if (kind == Kind::vst3)
+    {
+        write (b.getChildFile ("Contents/Resources/moduleinfo.json"),
+               "{\n  \"Name\": \"" + b.getFileNameWithoutExtension() + "\",\n  \"Version\": \"" + version + "\",\n"
+               "  \"Factory Info\": {\n    \"Vendor\": \"" + vendor + "\",\n  },\n}\n");
+        write (b.getChildFile ("Contents/x86_64-win/" + b.getFileNameWithoutExtension() + ".vst3"), "binary " + version);
+    }
+    else if (kind == Kind::au)
+        write (b.getChildFile ("Contents/Info.plist"),
+               "<plist><dict><key>CFBundleShortVersionString</key>\n<string>" + version + "</string><key>CFBundleIdentifier</key><string>"
+               + (ours ? "com.monolitbeatz.TestDistortion" : "com.example.other") + "</string></dict></plist>");
+    else if (kind == Kind::lv2)
+    {
+        write (b.getChildFile ("manifest.ttl"), "<https://github.com/" + (ours ? juce::String ("elarmuzik1993") : "other") + "/Distortion> a lv2:Plugin .");
+        write (b.getChildFile ("plugin.so"), "binary " + version);
+    }
+}
+
+static juce::Array<Kind> formatsHere()
+{
+   #if JUCE_MAC
+    return { Kind::vst3, Kind::au };
+   #elif JUCE_WINDOWS
+    return { Kind::vst3 };
+   #else
+    return { Kind::vst3, Kind::lv2 };
+   #endif
+}
+
+static juce::String extOf (Kind k)
+{
+    return k == Kind::vst3 ? ".vst3" : k == Kind::au ? ".component" : ".lv2";
+}
+
+static bool zipFolder (const juce::File& folder, const juce::File& zip)
+{
+    juce::ZipFile::Builder builder;
+    for (auto& f : folder.findChildFiles (juce::File::findFiles, true))
+        builder.addFile (f, 9, f.getRelativePathFrom (folder.getParentDirectory()).replaceCharacter ('\\', '/'));
+    zip.deleteFile();
+    juce::FileOutputStream out (zip);
+    return out.openedOk() && builder.writeToStream (out, nullptr);
+}
+
+static bool tarFolder (const juce::File& folder, const juce::File& tgz)
+{
+    juce::ChildProcess cp;
+    if (! cp.start (juce::StringArray { "tar", "-czf", tgz.getFullPathName(), "-C", folder.getParentDirectory().getFullPathName(),
+                                         folder.getFileName() }))
+        return false;
+    cp.waitForProcessToFinish (60000);
+    return cp.getExitCode() == 0;
+}
+
+// the release archive of a version, laid out like the Monolit Beatz downloads:
+// TestDistortion-<version>-<System>.{zip,tar.gz} with the folder TestDistortion-<System> inside it
+static juce::File makeRelease (const juce::File& root, const juce::String& version, const juce::String& bundleName, bool tgz)
+{
+    auto folder = root.getChildFile ("build-" + version).getChildFile ("TestDistortion-System");
+    folder.deleteRecursively();
+    for (auto k : formatsHere())
+        makeBundle (folder, bundleName + extOf (k), k, version);
+    write (folder.getChildFile ("README.txt"), "readme");
+    write (folder.getChildFile ("LICENSE.txt"), "GPL-3.0");
+    write (folder.getChildFile ("Test Distortion"), "standalone app (not installed)");
+    auto archive = root.getChildFile ("TestDistortion-" + version + (tgz ? "-System.tar.gz" : "-System.zip"));
+    archive.deleteFile();
+    bool ok = tgz ? tarFolder (folder, archive) : zipFolder (folder, archive);
+    jassert (ok);
+    juce::ignoreUnused (ok);
+    return archive;
+}
+
+static juce::String catalogJson (const juce::String& version, const juce::File& archive)
+{
+    return "{ \"format\": 1, \"hub\": { \"version\": \"9.9.9\", \"page\": \"https://example.org\", \"files\": {} },"
+           "  \"plugins\": [ { \"id\": \"TestDistortion\", \"name\": \"Test Distortion\", \"description\": \"A test.\","
+           "    \"image\": \"\", \"category\": \"fx\", \"tags\": [\"VST3\"], \"version\": \"v" + version + "\","
+           "    \"page\": \"https://example.org\","
+           "    \"files\": { \"" + thisSystem() + "\": { \"name\": \"" + archive.getFileName() + "\", \"url\": "
+           + juce::JSON::toString (archive.getFullPathName()) + " } } },"
+           "  { \"id\": \"OTHER\", \"name\": \"OTHER\", \"version\": \"1.0.0\", \"files\": {} } ] }";
+}
+
+static PluginInfo pluginOf (const juce::String& json)
+{
+    Catalog c;
+    juce::String error;
+    auto ok = c.parse (json, error);
+    CHECK (ok);
+    CHECK (c.plugins.size() == 2);
+    return c.plugins.front();
+}
+
+static const auto anyProgress = [] (double, const juce::String&) { return true; };
+
+int main()
+{
+    // versions
+    CHECK (compareVersions ("1.10.0", "1.9.2") > 0);
+    CHECK (compareVersions ("v2.5.0", "2.5.0") == 0);
+    CHECK (compareVersions ("2.5", "2.5.0") == 0);
+    CHECK (compareVersions ("0.9", "1.0.0") < 0);
+    CHECK (normalise ("Sledge Distortion") == "SLEDGEDISTORTION");
+    CHECK (normalise ("sledge-distortion") == normalise ("Sledge Distortion"));
+
+    // the sections come from "category"
+    {
+        Catalog c;
+        juce::String error;
+        CHECK (c.parse ("{\"plugins\": [ {\"id\": \"A\", \"version\": \"1.0\"},"
+                        " {\"id\": \"B\", \"category\": \"Synth\", \"version\": \"1.0\"} ] }", error));
+        CHECK (c.plugins[0].category == "fx");       // (the default: Monolit Beatz ships effects)
+        CHECK (c.plugins[1].category == "synth");    // (read in lower case)
+    }
+
+    // release notes: the ones newer than the version installed, over several versions; an older list without them
+    {
+        Catalog c;
+        juce::String error;
+        CHECK (c.parse ("{\"plugins\": [ {\"id\": \"A\", \"version\": \"2.5.0\", \"notes\": \"three\", \"releases\": ["
+                        " {\"version\": \"2.5.0\", \"notes\": \"three\"}, {\"version\": \"v2.4.0\", \"notes\": \"two\"},"
+                        " {\"version\": \"2.3.0\", \"notes\": \"one\"} ] },"
+                        " {\"id\": \"B\", \"version\": \"2.0\", \"notes\": \"only the newest\"} ] }", error));
+        auto since = c.plugins[0].notesSince ("2.3.0");
+        CHECK (since.size() == 2 && since[0].version == "2.5.0" && since[1].version == "2.4.0");
+        CHECK (c.plugins[0].notesSince ({}).size() == 3);
+        CHECK (c.plugins[0].notesSince ("2.5.0").empty());
+        CHECK (c.plugins[1].releases.size() == 1 && c.plugins[1].releases[0].notes == "only the newest");
+    }
+
+    // a list that is no list
+    {
+        Catalog c;
+        juce::String error;
+        CHECK (! c.parse ("<html>", error) && error.isNotEmpty());
+        CHECK (! c.parse ("{\"format\": 2, \"plugins\": [{\"id\": \"x\"}]}", error));
+    }
+
+    auto root = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("monolithub-tests");
+    root.deleteRecursively();
+    auto home = root.getChildFile ("home");
+    auto data = root.getChildFile ("data");
+    auto system = root.getChildFile ("system/VST3");     // a "system" folder: only looked at
+    home.createDirectory();
+    system.createDirectory();
+
+    auto places = Places::defaults (home);
+    places.alsoLook = { system };
+    Installer installer (data, places);
+    CHECK (places.vst3.isAChildOf (home));
+    CHECK (places.vst3.getFileName() == juce::String ("MONOLIT BEATZ") && places.moveFrom.contains (places.vst3.getParentDirectory()));
+    {
+        auto again = places;            // (once is enough: never VST3/MONOLIT BEATZ/MONOLIT BEATZ)
+        again.useOwnFolders();
+        CHECK (again.vst3 == places.vst3);
+    }
+
+    for (bool tgz : { false, true })
+    {
+       #if JUCE_WINDOWS
+        if (tgz)
+            continue;      // Windows gets zips only
+       #endif
+        std::cout << "--- " << (tgz ? "tar.gz" : "zip") << std::endl;
+
+        // install 2.3.0
+        auto a1 = makeRelease (root, "2.3.0", "Test Distortion", tgz);
+        auto p1 = pluginOf (catalogJson ("2.3.0", a1));
+        CHECK (p1.version == "2.3.0");
+        CHECK (! installer.find (p1).any());
+        CHECK_OK (installer.install (p1, anyProgress));
+        auto i1 = installer.find (p1);
+        CHECK (i1.byHub && i1.version == "2.3.0");
+        CHECK (i1.paths.size() == formatsHere().size());
+        for (auto k : formatsHere())
+            CHECK (places.folderFor (k).getChildFile ("Test Distortion" + extOf (k)).isDirectory());
+        CHECK (! places.vst3.getChildFile ("README.txt").exists());
+        CHECK (! places.vst3.getChildFile ("LICENSE.txt").exists());
+        CHECK (! places.vst3.getChildFile ("Test Distortion").exists());     // (the standalone: not installed)
+        CHECK (data.getChildFile ("downloads").findChildFiles (juce::File::findFilesAndDirectories, false).isEmpty());
+
+        // update to 2.4.0
+        auto a2 = makeRelease (root, "2.4.0", "Test Distortion", tgz);
+        auto p2 = pluginOf (catalogJson ("2.4.0", a2));
+        CHECK (compareVersions (p2.version, installer.find (p2).version) > 0);
+        CHECK_OK (installer.install (p2, anyProgress));
+        CHECK (installer.find (p2).version == "2.4.0");
+        CHECK (bundleVersion (places.vst3.getChildFile ("Test Distortion.vst3")) == "2.4.0");
+
+        // without installed.json (put there by the plugin's own installer): still found, its version read from the bundle
+        installer.getManifestFile().deleteFile();
+        auto byHand = installer.find (p2);
+        CHECK (byHand.any() && ! byHand.byHub && byHand.version == "2.4.0");
+
+        // a plugin of someone else with the same name: not ours, not touched
+        makeBundle (system, "Test Distortion.vst3", Kind::vst3, "5.0", false);
+        CHECK (! installer.find (p2).paths.contains (system.getChildFile ("Test Distortion.vst3").getFullPathName()));
+        system.getChildFile ("Test Distortion.vst3").deleteRecursively();
+
+        // the bundle gets a new name in 2.5.0: the old one goes
+        auto a3 = makeRelease (root, "2.5.0", "TestDistortion", tgz);
+        auto p3 = pluginOf (catalogJson ("2.5.0", a3));
+        CHECK_OK (installer.install (p3, anyProgress));
+        CHECK (! places.vst3.getChildFile ("Test Distortion.vst3").exists());
+        CHECK (places.vst3.getChildFile ("TestDistortion.vst3").isDirectory());
+        CHECK (installer.find (p3).paths.size() == formatsHere().size());
+
+        // stopped halfway: nothing changes
+        auto r = installer.install (p2, [] (double p, const juce::String&) { return p < 0.5; });
+        CHECK (r.failed() && r.getErrorMessage() == "Stopped");
+        CHECK (installer.find (p3).version == "2.5.0");
+
+        // a download that is not there
+        auto broken = p3;
+        broken.files[thisSystem()].url = root.getChildFile ("missing.zip").getFullPathName();
+        CHECK (installer.install (broken, anyProgress).failed());
+        CHECK (installer.find (p3).version == "2.5.0");
+
+        // the download's whole folder dragged into the plugin folder (VST3\SledgeDistortion-2.4.0-Windows\...): found
+        // there too; an update puts it right in the plugin folder and the old copy and its folder (only the readme and
+        // the licence left) go
+        CHECK_OK (installer.remove (p3));
+        installer.getManifestFile().deleteFile();
+        auto wrapper = places.vst3.getChildFile ("TestDistortion-2.4.0-Windows");
+        makeBundle (wrapper, "TestDistortion.vst3", Kind::vst3, "2.4.0");
+        write (wrapper.getChildFile ("README.txt"), "readme");
+        write (wrapper.getChildFile ("LICENSE.txt"), "GPL-3.0");
+        makeBundle (places.vst3.getChildFile ("Someone/Deeper"), "OTHER.vst3", Kind::vst3, "1.0");
+        auto nested = installer.find (p3);
+        CHECK (nested.any() && ! nested.byHub && nested.version == "2.4.0");
+        CHECK (nested.paths.contains (wrapper.getChildFile ("TestDistortion.vst3").getFullPathName()));
+        CHECK_OK (installer.install (p3, anyProgress));
+        CHECK (installer.find (p3).version == "2.5.0");
+        CHECK (places.vst3.getChildFile ("TestDistortion.vst3").isDirectory());
+        CHECK (! wrapper.exists());
+        CHECK (places.vst3.getChildFile ("Someone/Deeper/OTHER.vst3").isDirectory());   // (someone else's: untouched)
+        places.vst3.getChildFile ("Someone").deleteRecursively();
+        {
+            // a renamed plugin: the bundle with its old name ("was" in hub.json) is found as its own
+            PluginInfo renamed;
+            renamed.id = "TestDistortion";
+            renamed.name = "Test Distortion";
+            renamed.was.add ("Sludge Distortion");
+            makeBundle (places.vst3, "Sludge Distortion.vst3", Kind::vst3, "1.0");
+            makeBundle (places.vst3, "OTHER.vst3", Kind::vst3, "1.0");
+            auto old = installer.find (renamed);
+            CHECK (old.paths.contains (places.vst3.getChildFile ("Sludge Distortion.vst3").getFullPathName()));
+            CHECK (! old.paths.contains (places.vst3.getChildFile ("OTHER.vst3").getFullPathName()));
+            places.vst3.getChildFile ("Sludge Distortion.vst3").deleteRecursively();
+            places.vst3.getChildFile ("OTHER.vst3").deleteRecursively();
+        }
+
+        // remove
+        CHECK_OK (installer.remove (p3));
+        CHECK (! installer.find (p3).any());
+        for (auto k : formatsHere())
+            CHECK (places.folderFor (k).findChildFiles (juce::File::findFilesAndDirectories, false).isEmpty());
+    }
+
+    // a tool: a program in a folder, and one with a plugin and a program beside it
+    for (bool withPlugin : { false, true })
+    {
+        std::cout << "--- tool" << (withPlugin ? " with plugin" : "") << std::endl;
+        auto folder = root.getChildFile (withPlugin ? "build-tool2" : "build-tool").getChildFile ("Anvil");
+        folder.deleteRecursively();
+       #if JUCE_MAC
+        write (folder.getChildFile ("Anvil.app/Contents/Info.plist"),
+               "<plist><dict><key>CFBundleIdentifier</key><string>com.monolitbeatz.anvil</string><key>CFBundleShortVersionString</key>"
+               "<string>1.0.0</string></dict></plist>");
+        write (folder.getChildFile ("Anvil.app/Contents/MacOS/Anvil"), "program");
+       #elif JUCE_WINDOWS
+        write (folder.getChildFile ("Anvil.exe"), "program");
+        write (folder.getChildFile ("vc_redist.x64.exe"), "runtime");   // (never mistaken for the program)
+       #else
+        write (folder.getChildFile ("Anvil"), "#!/bin/sh\necho hi\n");
+        write (folder.getChildFile ("anvil.png"), "png");
+       #endif
+        write (folder.getChildFile ("README.txt"), "readme");
+        if (withPlugin)
+            for (auto k : formatsHere())
+                makeBundle (folder, "Anvil" + extOf (k), k, "1.0.0");
+        auto archive = root.getChildFile (withPlugin ? "Anvil2-Tool.zip" : "Anvil-Tool.zip");
+        CHECK (zipFolder (folder, archive));
+        auto json = "{ \"format\": 1, \"plugins\": [], \"tools\": [ { \"id\": \"Anvil\", \"name\": \"Anvil\", \"subtitle\": \"A test tool\","
+                    " \"kind\": \"app\", \"version\": \"1.0.0\", \"files\": { \"" + thisSystem() + "\": { \"name\": \"" + archive.getFileName()
+                    + "\", \"url\": " + juce::JSON::toString (archive.getFullPathName()) + " } } },"
+                    " { \"id\": \"Web\", \"name\": \"Web\", \"kind\": \"web\", \"open\": \"https://monolitbeatz.com\" } ] }";
+        Catalog c;
+        juce::String error;
+        CHECK (c.parse (json, error));
+        CHECK (c.plugins.size() == 2);
+        auto tool = c.plugins[0];
+        CHECK (tool.isTool() && ! tool.isWeb() && tool.subtitle == "A test tool");
+        CHECK (c.plugins[1].isWeb() && c.plugins[1].openUrl == "https://monolitbeatz.com");
+
+        CHECK_OK (installer.install (tool, anyProgress));
+        auto i = installer.find (tool);
+        CHECK (i.byHub && i.version == "1.0.0");
+        CHECK (i.launch.isNotEmpty() && juce::File (i.launch).exists());
+        CHECK (juce::File (i.launch).isAChildOf (places.apps));
+        std::cout << "  program: " << i.launch << std::endl;
+       #if JUCE_WINDOWS
+        CHECK (juce::File (i.launch).getFileName() == juce::String ("Anvil.exe"));
+       #endif
+       #if ! JUCE_MAC
+        CHECK (juce::File (i.launch).getParentDirectory().getChildFile ("README.txt").existsAsFile());
+        CHECK (! juce::File (i.launch).getParentDirectory().getChildFile ("Anvil.vst3").exists());
+       #endif
+       #if JUCE_LINUX
+        CHECK (::access (i.launch.toRawUTF8(), X_OK) == 0);
+        CHECK (places.menuEntries.getChildFile ("monolitbeatz-anvil.desktop").loadFileAsString().contains (i.launch));
+       #endif
+        CHECK (places.vst3.getChildFile ("Anvil.vst3").isDirectory() == withPlugin);
+
+        // again (an update): replaced, not doubled
+        CHECK_OK (installer.install (tool, anyProgress));
+        CHECK (installer.find (tool).launch == i.launch);
+
+        CHECK_OK (installer.remove (tool));
+        auto gone = installer.find (tool);
+        CHECK (! gone.any() && gone.launch.isEmpty());
+        CHECK (! juce::File (i.launch).exists());
+       #if JUCE_LINUX
+        CHECK (! places.menuEntries.getChildFile ("monolitbeatz-anvil.desktop").exists());
+       #endif
+        CHECK (! places.vst3.getChildFile ("Anvil.vst3").exists());
+    }
+
+    // installed into a folder the hub no longer uses (Windows: the user's own VST3 folder, which the plugin's own
+    // README names): moved into the folder every DAW looks in
+    {
+        std::cout << "--- move from the old folder" << std::endl;
+        auto oldFolder = root.getChildFile ("old/VST3");
+        auto pl2 = places;
+        pl2.vst3 = oldFolder;
+        Installer before (data, pl2);
+        auto a = makeRelease (root, "3.0.0", "Test Distortion", false);
+        auto p = pluginOf (catalogJson ("3.0.0", a));
+        CHECK_OK (before.install (p, anyProgress));
+        CHECK (oldFolder.getChildFile ("Test Distortion.vst3").isDirectory());
+
+        auto pl3 = places;
+        pl3.alsoLook.add (oldFolder);
+        pl3.moveFrom = { oldFolder };
+        Installer now (data, pl3);
+        CHECK (now.needsMove (p));
+        CHECK (now.find (p).any());
+        CHECK_OK (now.move (p));
+        CHECK (! now.needsMove (p));
+        CHECK (! oldFolder.getChildFile ("Test Distortion.vst3").exists());
+        CHECK (places.vst3.getChildFile ("Test Distortion.vst3").isDirectory());
+        auto i = now.find (p);
+        CHECK (i.byHub && i.version == "3.0.0" && i.paths.contains (places.vst3.getChildFile ("Test Distortion.vst3").getFullPathName()));
+        CHECK_OK (now.remove (p));
+        CHECK (! now.find (p).any());
+    }
+
+    // no download for this system
+    {
+        auto p = pluginOf (catalogJson ("2.5.0", root.getChildFile ("x.zip")));
+        p.files.clear();
+        CHECK (installer.install (p, anyProgress).failed());
+    }
+
+   #if ! JUCE_WINDOWS
+    // a copy in a system folder MONOLITHUB may not change (put there by hand, or by an installer "for all users"):
+    // removed with the administrator's permission (a stand-in for the system's question here), or a clear message
+    // when it is refused
+    {
+        std::cout << "--- system folder" << std::endl;
+        auto a = makeRelease (root, "2.0.0", "Test Distortion", false);
+        auto p = pluginOf (catalogJson ("2.0.0", a));
+        auto inSystem = system.getChildFile ("Test Distortion.vst3");
+        makeBundle (system, inSystem.getFileName(), Kind::vst3, "2.0.0");
+        ::chmod (system.getFullPathName().toRawUTF8(), 0555);
+        auto probe = system.getChildFile (".probe");
+        bool locked = ! probe.create();
+        probe.deleteFile();
+        if (! locked)
+            std::cout << "(running as an administrator: the folder cannot be locked, skipped)" << std::endl;
+        else
+        {
+            CHECK (installer.find (p).paths.contains (inSystem.getFullPathName()));
+            CHECK (Installer::needsAdmin (installer.find (p).paths));
+
+            // refused: still there, and the message says why
+            juce::StringArray asked;
+            installer.deleteAsAdmin = [&] (const juce::StringArray& paths, const juce::String&)
+            {
+                asked = paths;
+                return juce::Result::fail ("User canceled.");
+            };
+            auto r = installer.remove (p);
+            CHECK (r.failed() && r.getErrorMessage().contains ("permission"));
+            CHECK (asked == juce::StringArray (inSystem.getFullPathName()));
+            CHECK (inSystem.exists());
+
+            // allowed: gone
+            installer.deleteAsAdmin = [&] (const juce::StringArray& paths, const juce::String&)
+            {
+                ::chmod (system.getFullPathName().toRawUTF8(), 0755);
+                for (auto& path : paths)
+                    juce::File (path).deleteRecursively();
+                ::chmod (system.getFullPathName().toRawUTF8(), 0555);
+                return juce::Result::ok();
+            };
+            CHECK_OK (installer.remove (p));
+            CHECK (! inSystem.exists());
+            CHECK (! installer.find (p).any());
+        }
+        ::chmod (system.getFullPathName().toRawUTF8(), 0755);
+        installer.deleteAsAdmin = nullptr;
+    }
+   #endif
+
+   #if ! JUCE_WINDOWS
+    // right in VST3 (an installer, an older hub) and owned by the system: the folder is writable (an admin on the
+    // Mac), the bundle's insides are not. Not half emptied by hand, but replaced with the administrator's permission
+    {
+        std::cout << "--- old copy owned by the system" << std::endl;
+        auto base = places.vst3.getParentDirectory();
+        auto pl = places;
+        pl.alsoLook.add (base);
+        Installer inst (data, pl);
+        auto a = makeRelease (root, "2.1.0", "Test Distortion", false);
+        auto p = pluginOf (catalogJson ("2.1.0", a));
+        auto old = base.getChildFile ("Test Distortion.vst3");
+        makeBundle (base, old.getFileName(), Kind::vst3, "2.0.0");
+        auto contents = old.getChildFile ("Contents");
+        ::chmod (contents.getFullPathName().toRawUTF8(), 0555);
+        if (canWriteIn (contents))
+            std::cout << "(running as an administrator: skipped)" << std::endl;
+        else
+        {
+            CHECK (inst.find (p).paths.contains (old.getFullPathName()));
+            CHECK (Installer::needsAdmin (inst.find (p).paths));
+            juce::StringArray asked;
+            inst.deleteAsAdmin = [&] (const juce::StringArray& paths, const juce::String&)
+            {
+                asked = paths;
+                ::chmod (contents.getFullPathName().toRawUTF8(), 0755);
+                for (auto& path : paths)
+                    juce::File (path).deleteRecursively();
+                return juce::Result::ok();
+            };
+            CHECK_OK (inst.install (p, anyProgress));
+            CHECK (asked == juce::StringArray (old.getFullPathName()));
+            CHECK (! old.exists());
+            CHECK (pl.vst3.getChildFile ("Test Distortion.vst3").isDirectory());
+            CHECK_OK (inst.remove (p));
+            CHECK (! inst.find (p).any());
+        }
+        ::chmod (contents.getFullPathName().toRawUTF8(), 0755);
+        old.deleteRecursively();
+    }
+   #endif
+
+    root.deleteRecursively();
+    {   // a renamed plugin ("was"): what is installed under the old name becomes the new one's, once
+        Catalog c;
+        juce::String error;
+        CHECK (c.parse ("{ \"format\": 1, \"hub\": {}, \"plugins\": [ { \"id\": \"NEW-1\", \"name\": \"NEW 1\","
+                        " \"was\": [\"OLD-1\"], \"version\": \"1.0.0\", \"files\": {} } ] }", error));
+        CHECK (c.plugins.size() == 1 && c.plugins.front().was.contains ("OLD-1"));
+        installer.getManifestFile().getParentDirectory().createDirectory();
+        installer.getManifestFile().replaceWithText ("{ \"OLD-1\": { \"version\": \"0.9\", \"paths\": [] } }");
+        installer.adoptRenamed (c.plugins);
+        auto after = juce::JSON::parse (installer.getManifestFile());
+        CHECK (after.hasProperty ("NEW-1") && ! after.hasProperty ("OLD-1"));
+        CHECK (after["NEW-1"]["version"].toString() == "0.9");
+    }
+
+    std::cout << checks - failures << " / " << checks << " checks passed" << std::endl;
+    return failures == 0 ? 0 : 1;
+}
