@@ -1,0 +1,116 @@
+// Installing, finding and removing the plugins.
+//
+// The plugins go into the usual plugin folders:
+//   Windows  VST3  C:\Program Files\Common Files\VST3  (where every DAW looks; Windows asks once for the rights)
+//   Mac      VST3  ~/Library/Audio/Plug-Ins/VST3      AU  ~/Library/Audio/Plug-Ins/Components
+//   Linux    VST3  ~/.vst3                            LV2 ~/.lv2
+// VST3 and CLAP go into a folder of their own inside it (VST3\MONOLIT BEATZ): every DAW looks in there too, and the
+// folder stays tidy. (AU and LV2 not: the Mac and many LV2 hosts look only right in their folder.) The standalone
+// apps in a download are left out: the hub is for the DAW. What MONOLITHUB installed is written down in
+// installed.json (in its settings folder), with the version; a plugin put there by hand is found too (by its name
+// and the Monolit Beatz in its bundle) and its version read from it.
+#pragma once
+#include "Catalog.h"
+#include <functional>
+
+namespace monolithub
+{
+enum class Kind { vst3, au, lv2, clap, app };   // app: a tool's own program
+juce::String kindName (Kind);
+
+struct Places
+{
+    juce::File vst3, au, lv2, clap;     // where MONOLITHUB installs (au only on the Mac, lv2 only on Linux)
+    juce::File apps;                    // a tool's program: Windows %LOCALAPPDATA%\Programs\Monolit Beatz,
+                                        // Mac ~/Applications, Linux ~/.local/opt/monolit-beatz
+    juce::File menuEntries;             // (Linux) where the .desktop files go
+    juce::Array<juce::File> alsoLook;   // other folders: only looked at, to find copies put there by hand
+    juce::Array<juce::File> moveFrom;   // folders an installer or an older hub used (Windows: the user's own VST3
+                                        // folder): what is found there is moved into the folder used now
+
+    // this computer's folders; home is the user's home folder (a made-up one in the tests)
+    static Places defaults (const juce::File& home);
+    // VST3 and CLAP into the folder MONOLIT BEATZ inside the one chosen (unless it already is that folder); what
+    // lies right in the chosen folder is still found, and moved in there on the next install
+    static constexpr const char* ownFolder = "MONOLIT BEATZ";
+    void useOwnFolders();
+    juce::File folderFor (Kind) const;
+    juce::Array<Kind> kinds() const;    // the formats this system uses, and app
+    juce::Array<Kind> pluginKinds() const;   // the same without app
+    // (Mac, Linux) the folder for all users of a format, chosen under FOLDERS with ALL USERS: MONOLITHUB asks for
+    // the administrator's password to write there. Windows: none (the plugins go into the system folder anyway)
+    static juce::File systemFolderFor (Kind);
+};
+
+struct Installed
+{
+    juce::String version;       // empty: installed, but which version is not known
+    juce::StringArray paths;    // every bundle of it (and a tool's program folder and menu entry)
+    juce::String launch;        // a tool's program, to start it (empty: none)
+    bool byHub = false;         // in installed.json
+    bool any() const { return ! paths.isEmpty(); }
+};
+
+// how far it is (0..1, or -1 when not known) and what happens; return false to stop
+using Progress = std::function<bool (double, const juce::String&)>;
+
+class Installer
+{
+public:
+    Installer (const juce::File& dataFolder, const Places& places);
+
+    const Places& getPlaces() const { return places; }
+    void setPlaces (const Places& p);
+
+    Installed find (const PluginInfo&) const;
+    juce::Result install (const PluginInfo&, const Progress&);
+    // removes every copy it finds; a copy in a system folder (put there by hand or by an installer "for all users")
+    // is removed with the administrator's permission: the system asks for it (Windows UAC, the Mac's password, pkexec)
+    juce::Result remove (const PluginInfo&);
+    // a plugin that got a new name: what is installed under an old name becomes its own (once), so its next update
+    // replaces the old files instead of putting a second copy beside them
+    void adoptRenamed (const std::vector<PluginInfo>&);
+
+    // true if MONOLITHUB may not delete one of these on its own (in a folder for all users, or a bundle an installer
+    // left there that belongs to the system): removing it will ask for permission
+    static bool needsAdmin (const juce::StringArray& paths);
+    // how the copies in system folders are deleted with the administrator's permission (the tests put a stand-in here)
+    std::function<juce::Result (const juce::StringArray& paths, const juce::String& name)> deleteAsAdmin;
+
+    juce::File getManifestFile() const { return data.getChildFile ("installed.json"); }
+
+    // installed into a folder of moveFrom (by an installer, or by an older hub): moved to today's folder
+    bool needsMove (const PluginInfo&) const;
+    juce::Result move (const PluginInfo&);
+
+    // the folder exists and MONOLITHUB may write into it - on Windows after asking once for the right to
+    bool makeWritable (const juce::File& dir) const;
+
+private:
+    juce::var loadManifest() const;
+    void saveManifest (const juce::var&) const;
+    juce::Array<juce::File> lookIn (Kind) const;
+
+    juce::File data;
+    Places places;
+    juce::CriticalSection lock;
+};
+
+// the pieces the installer and the self-update share
+juce::Result runTool (const juce::StringArray& args, int timeoutMs = 180000);
+juce::Result download (const juce::String& url, const juce::File& to, const Progress& progress);
+juce::Result extract (const juce::File& archive, const juce::File& into);
+bool moveOrCopy (const juce::File& from, const juce::File& to);
+bool canWriteIn (const juce::File& dir);
+// Windows: asks once (the admin question) to make the folder writable for this user; elsewhere: false
+bool askForWriteRights (const juce::File& dir);
+
+// (Windows) the copy or delete MONOLITHUB does with admin rights, when started with --elevated-copy FROM TO /
+// --elevated-delete PATH / --elevated-grant DIR USER
+juce::Result elevatedCommand (const juce::StringArray& args);
+
+// for the tests and the UI
+juce::String normalise (const juce::String& name);
+bool isOurBundle (const juce::File& bundle);
+juce::String bundleVersion (const juce::File& bundle);
+} // namespace monolithub

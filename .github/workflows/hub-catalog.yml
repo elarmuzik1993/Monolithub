@@ -1,0 +1,46 @@
+# Keeps hub.json - the list every MONOLITHUB reads - in step with the GitHub releases.
+#
+# tools/hub_catalog.py reads catalog.json (what a human writes) and fills in the newest version, its date, the
+# release notes, the downloads and the download counts from the releases of each plugin's repository. It runs
+# every morning, whenever catalog.json or the tool itself changes, and by hand. Nothing is committed when the
+# list has not changed.
+#
+# So a plugin's release shows up in everyone's hub within a day, without anyone editing a file here.
+name: hub catalog
+on:
+  schedule:
+    - cron: '41 6 * * *'
+  push:
+    branches: [main]
+    paths: ['catalog.json', 'tools/hub_catalog.py', '.github/workflows/hub-catalog.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: hub-catalog
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: read the releases and write hub.json
+        env:
+          # the plugins are public, so the token is only here for the rate limit (60 an hour without it)
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 tools/hub_catalog.py
+      - name: commit it when it changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # "generated" alone is not a change worth a commit
+          if git diff --quiet -- hub.json; then echo "hub.json is unchanged"; exit 0; fi
+          if [ "$(git diff --numstat -- hub.json | cut -f1)" = 1 ] && git diff -U0 -- hub.json | grep -q '^+ *"generated"'; then
+            echo "only the timestamp changed"; git checkout -- hub.json; exit 0
+          fi
+          git add hub.json
+          git commit -m "Refresh hub.json from the releases"
+          git push

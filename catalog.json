@@ -1,0 +1,40 @@
+{
+  "_comment": [
+    "The Monolit Beatz products the hub shows. The parts that change with every release - version, date,",
+    "release notes, downloads, download counts - are NOT in here: tools/hub_catalog.py fills them in from",
+    "the GitHub releases and writes hub.json, which is what the app reads. Add a product here, run the tool,",
+    "commit hub.json.",
+    "",
+    "id       the GitHub repository, and the key under which the hub remembers what it installed",
+    "name     the name of the plugin itself, exactly as its bundle is called (Sledge Distortion.vst3)",
+    "was      names the plugin had before, so an update takes the old bundle out instead of doubling it",
+    "assets   how a release's file is recognised per system; the first match wins",
+    "kind     plugin (the default), app (a program of its own) or web (opens in the browser)",
+    "category fx, synth or drum - the section it shows up in"
+  ],
+  "hub": {
+    "repo": "elarmuzik1993/Monolithub",
+    "assets": {
+      "windows": ["-Windows.zip"],
+      "mac": ["-macOS.zip"],
+      "linux": ["-Linux.tar.gz"]
+    }
+  },
+  "plugins": [
+    {
+      "id": "Distortion",
+      "repo": "elarmuzik1993/Distortion",
+      "name": "Sledge Distortion",
+      "category": "fx",
+      "description": "A distortion you shape by hand: draw the EQ curve straight onto the oscilloscope. Seven clip characters from tube warmth to outright destruction, your own Neural Amp Modeler captures, an LA2A-style optical compressor and a tempo-syncable LFO.",
+      "image": "https://www.monolitbeatz.com/images/sledge-distortion-preview.png",
+      "tags": ["VST3", "AU", "DISTORTION", "NAM", "FREE", "GPL"],
+      "assets": {
+        "windows": ["-Windows.zip"],
+        "mac": ["-macOS.zip"],
+        "linux": ["-Linux.tar.gz"]
+      }
+    }
+  ],
+  "tools": []
+}

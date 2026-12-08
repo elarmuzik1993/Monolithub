@@ -1,0 +1,111 @@
+// The hub's window content: the header, the tabs (ALL / INSTALLED / UPDATES) with the search, the list of plugins,
+// and the footer with the folders.
+#pragma once
+#include "Catalog.h"
+#include "Installer.h"
+#include "Look.h"
+#include "Notes.h"
+#include <juce_gui_extra/juce_gui_extra.h>
+
+namespace monolithub
+{
+struct Options
+{
+    juce::String catalogUrl = Catalog::defaultUrl;
+    juce::File home = juce::File::getSpecialLocation (juce::File::userHomeDirectory);
+    juce::File data;                 // the settings folder (installed.json, the pictures, the last list)
+    juce::File shot;                 // --shot: a picture of the window into this file, then quit (for the tests)
+    juce::String shotTab;            // --tab [section-]all|installed|updates for the picture
+    juce::String autoInstall;        // --install ID,ID: install these at the start (with --shot: for the tests)
+    juce::StringArray args;          // the options MONOLITHUB was started with (passed on to the updated one)
+    bool updated = false;            // --updated: started by the self-update (no second try in this run)
+};
+
+class PluginRow;
+
+class MainComponent : public juce::Component, private juce::Timer
+{
+public:
+    MainComponent (const Options&, juce::PropertiesFile& settings);
+    ~MainComponent() override;
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+    // the row asks for these
+    void installPlugin (const juce::String& id);
+    void removePlugin (const juce::String& id);
+    void stopPlugin (const juce::String& id);
+    void startPlugin (const juce::String& id);
+    void showNotes (const juce::String& id);
+    const Catalog& getCatalog() const { return catalog; }
+    juce::Image imageFor (const juce::String& url);
+
+    bool isBusy() const;
+
+private:
+    enum class Tab { all, installed, updates };
+    enum class Sort { newest, downloads, name };
+    // FX first: it is where the Monolit Beatz plugins are, and the first section is the one that always shows
+    enum class Section { fx, synths, drums, tools };
+    static constexpr int numSections = 4;
+    Section section = Section::fx;
+    void setSection (Section);
+    static Section sectionOf (const PluginInfo&);
+    juce::TextButton sectionFx { "FX" }, sectionSynths { "SYNTHS" }, sectionDrums { "DRUMS" }, sectionTools { "TOOLS" };
+    juce::Array<juce::TextButton*> sectionButtons() { return { &sectionFx, &sectionSynths, &sectionDrums, &sectionTools }; }
+
+    void timerCallback() override;
+    void loadCatalog();
+    void catalogArrived (const juce::String& json, const juce::String& error, bool fromCache);
+    void rebuildRows();
+    void layoutRows();
+    void refreshCounts();
+    void showFolders();
+    Places folders() const;
+    void applyFolders();
+    void updateAll();
+    void takeShot();
+    void startSelfUpdate();
+    void moveOldInstalls();
+    bool movedOld = false;
+    bool selfUpdating = false;
+    int selfUpdateTries = 0;            // (failed self-updates in this run)
+    void showUpdateButton();
+    std::vector<NotesEntry> pendingNotes;   // (the updates done while others still run: shown together at the end)
+
+    Options options;
+    juce::PropertiesFile& settings;
+    std::unique_ptr<Installer> installer;
+    Catalog catalog;
+    juce::String catalogError;
+    bool loading = true, offline = false;
+
+    juce::Image logo;
+    juce::TextButton refreshButton { "REFRESH" }, updateAllButton { "UPDATE ALL" };
+    juce::TextButton tabAll { "ALL" }, tabInstalled { "INSTALLED" }, tabUpdates { "UPDATES" };
+    juce::TextEditor search;
+    juce::TextButton sortButton;
+    Sort sort = Sort::newest;
+    void setSort (Sort);
+    juce::TextButton bannerButton, foldersButton { "FOLDERS" }, openButton { "OPEN FOLDER" };
+    juce::String bannerText;
+    juce::Colour bannerColour;
+    Tab tab = Tab::all;
+
+    juce::Viewport viewport;
+    juce::Component listHolder;
+    juce::OwnedArray<PluginRow> rows;
+
+    juce::ThreadPool jobs { 1 };       // installs and removes, one after the other
+    juce::ThreadPool fetches { 3 };    // the list and the pictures
+    std::map<juce::String, juce::Image> images;
+    juce::StringArray imagesAsked;
+    juce::CriticalSection imageLock;
+
+    int shotWait = 0, tabsBottom = 0;
+    juce::Rectangle<int> footArea, bannerArea;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
+};
+} // namespace monolithub
