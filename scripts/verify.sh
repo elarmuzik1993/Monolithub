@@ -45,8 +45,8 @@ if [ -n "$py" ]; then
   # hub.json is what every copy of the app reads: a broken one breaks the hub for everyone
   "$py" -I -c "
 import json, sys
-hub = json.load(open('hub.json'))
-cat = json.load(open('catalog.json'))
+hub = json.load(open('hub.json', encoding='utf-8'))
+cat = json.load(open('catalog.json', encoding='utf-8'))
 assert hub.get('format') == 1, 'hub.json: format must be 1'
 ids = {p['id'] for p in hub['plugins']} | {t['id'] for t in hub['tools']}
 for item in cat['plugins'] + cat['tools']:
@@ -59,6 +59,14 @@ for p in hub['plugins']:
         assert f.get('url'), p['id'] + '/' + system + ': no url'
 " 2>/tmp/verify-hub.$$ && pass "catalog.json and hub.json" || fail "catalog: $(cat /tmp/verify-hub.$$)"
   rm -f /tmp/verify-hub.$$
+
+  if out=$("$py" -I tools/test_hub_catalog.py 2>&1); then
+    pass "hub_catalog.py tests"
+  else
+    echo "$out" >&2
+    fail "hub_catalog.py tests"
+  fi
+  find tools -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null
 else
   echo "  SKIP  python checks (no python3)" >&2
 fi

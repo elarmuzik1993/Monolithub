@@ -500,6 +500,23 @@ int main()
         CHECK (after["NEW-1"]["version"].toString() == "0.9");
     }
 
+    {   // --catalog with a path: absolute or relative to where the app was started, never taken for a web address
+        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("monolithub-fetch-test");
+        dir.deleteRecursively();
+        write (dir.getChildFile ("lists/hub.json"), "{ \"format\": 1 }");
+        auto before = juce::File::getCurrentWorkingDirectory();
+        dir.setAsCurrentWorkingDirectory();
+        juce::MemoryBlock data;
+        juce::String error;
+        CHECK (fetch ("lists/hub.json", data, error));
+        CHECK (data.toString() == "{ \"format\": 1 }");
+        CHECK (fetch (dir.getChildFile ("lists/hub.json").getFullPathName(), data, error));
+        CHECK (! fetch ("lists/missing.json", data, error));
+        CHECK (error.startsWith ("File not found"));
+        before.setAsCurrentWorkingDirectory();
+        dir.deleteRecursively();
+    }
+
     std::cout << checks - failures << " / " << checks << " checks passed" << std::endl;
     return failures == 0 ? 0 : 1;
 }

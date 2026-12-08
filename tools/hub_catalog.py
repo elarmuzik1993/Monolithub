@@ -9,6 +9,11 @@ fetched - is read here from the GitHub releases API, so a release of a plugin sh
 anyone editing a file. The workflow .github/workflows/hub-catalog.yml runs this and commits the result.
 
 GITHUB_TOKEN in the environment is used when it is there (60 calls an hour without one, 5000 with).
+
+A plugin that is also downloaded from a website names it in catalog.json as "site_downloads": an address
+that answers {"download_count": n}. That n is added to the GitHub downloads, so the hub shows one total.
+If the site does not answer, the total from the last hub.json is kept when it is higher, so an outage
+never makes the number drop.
 """
 import argparse
 import json
@@ -33,6 +38,28 @@ def get(url):
         req.add_header("Authorization", "Bearer " + token)
     with urllib.request.urlopen(req, timeout=30) as r:
         return json.load(r)
+
+
+def site_downloads_of(url, fetch=None):
+    """The website's own download count, or None when it cannot be had. Never sends the GitHub token."""
+    try:
+        if fetch:
+            data = fetch(url)
+        else:
+            req = urllib.request.Request(url, headers={
+                "Accept": "application/json",
+                "User-Agent": "monolithub-catalog",
+            })
+            with urllib.request.urlopen(req, timeout=30) as r:
+                data = json.load(r)
+    except (OSError, ValueError) as e:
+        print(f"  {url}: no answer ({e}) - site downloads not added", file=sys.stderr)
+        return None
+    n = data.get("download_count") if isinstance(data, dict) else None
+    if not isinstance(n, int) or isinstance(n, bool) or n < 0:
+        print(f"  {url}: no download_count in the answer - site downloads not added", file=sys.stderr)
+        return None
+    return n
 
 
 def releases_of(repo, limit):
@@ -71,9 +98,18 @@ def downloads_of(releases):
     return n
 
 
-def entry(item, limit):
-    """One plugin or tool for hub.json: what catalog.json says, plus what the releases say."""
-    out = {k: v for k, v in item.items() if k not in ("repo", "assets") and not k.startswith("_")}
+def total_downloads(github, site, previous):
+    """GitHub's count plus the site's. Without the site's, the last total if it is higher."""
+    if site is not None:
+        return github + site
+    return max(github, previous or 0)
+
+
+def entry(item, limit, previous=None):
+    """One plugin or tool for hub.json: what catalog.json says, plus what the releases say.
+    previous is this item as the last hub.json had it, or None."""
+    out = {k: v for k, v in item.items()
+           if k not in ("repo", "assets", "site_downloads") and not k.startswith("_")}
     repo = item.get("repo")
     wanted = item.get("assets", {})
     if not repo:
@@ -90,6 +126,12 @@ def entry(item, limit):
     out["date"] = newest.get("published_at") or ""
     out["notes"] = (newest.get("body") or "").strip()
     out["downloads"] = downloads_of(releases)
+    if item.get("site_downloads"):
+        site = site_downloads_of(item["site_downloads"])
+        github = out["downloads"]
+        out["downloads"] = total_downloads(github, site, (previous or {}).get("downloads"))
+        print(f"  {item['id']}: {github} from GitHub + "
+              + (f"{site} from the site" if site is not None else "the site unknown, kept the last total"))
     out["files"] = files_of(newest, wanted)
     out["releases"] = [{
         "version": r["tag_name"].lstrip("vV"),
@@ -112,6 +154,13 @@ def main():
 
     with open(args.catalog, encoding="utf-8") as f:
         src = json.load(f)
+    last = {}
+    try:
+        with open(args.out, encoding="utf-8") as f:
+            old = json.load(f)
+        last = {p["id"]: p for key in ("plugins", "tools") for p in old.get(key, [])}
+    except (OSError, ValueError, KeyError, TypeError):
+        pass                              # (no last list: nothing to keep)
 
     print("the hub itself:")
     hub = entry({"id": "MONOLITHUB", **src["hub"]}, 1)
@@ -129,7 +178,7 @@ def main():
     for key in ("plugins", "tools"):
         if src.get(key):
             print(f"{key}:")
-        out[key] = [entry(item, args.releases) for item in src.get(key, [])]
+        out[key] = [entry(item, args.releases, last.get(item["id"])) for item in src.get(key, [])]
 
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(out, f, indent=1, ensure_ascii=False)

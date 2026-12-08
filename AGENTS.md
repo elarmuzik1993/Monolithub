@@ -34,7 +34,8 @@ MPL-2.0); keep the licence and the credit in README.md.
 | `src/Main.cpp` | The app, the window, the command line |
 | `tests/installer_tests.cpp` | The installer against made-up releases in a made-up home. No internet |
 | `catalog.json` | What a human writes about each plugin |
-| `tools/hub_catalog.py` | catalog.json + the GitHub releases → `hub.json` |
+| `tools/hub_catalog.py` | catalog.json + the GitHub releases (+ a site's download count) → `hub.json` |
+| `tools/test_hub_catalog.py` | hub_catalog.py's download count, no network (run by verify.sh) |
 | `tools/make_assets.py` | The wordmark → `res/logo.png` and `res/icon.png` |
 | `fonts/`, `res/` | What the app carries: the two fonts, the M mark, the icon |
 | `.github/workflows/` | `build.yml` (build, test, release), `hub-catalog.yml` (refresh hub.json daily) |
