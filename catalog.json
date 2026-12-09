@@ -10,7 +10,8 @@
     "was      names the plugin had before, so an update takes the old bundle out instead of doubling it",
     "assets   how a release's file is recognised per system; the first match wins",
     "kind     plugin (the default), app (a program of its own) or web (opens in the browser)",
-    "category fx, synth or drum - the section it shows up in"
+    "category fx, synth or drum - the section it shows up in",
+    "site_downloads  an address answering {\"download_count\": n}, added to the GitHub download count"
   ],
   "hub": {
     "repo": "elarmuzik1993/Monolithub",
@@ -29,6 +30,7 @@
       "description": "A distortion you shape by hand: draw the EQ curve straight onto the oscilloscope. Seven clip characters from tube warmth to outright destruction, your own Neural Amp Modeler captures, an LA2A-style optical compressor and a tempo-syncable LFO.",
       "image": "https://www.monolitbeatz.com/images/sledge-distortion-preview.png",
       "tags": ["VST3", "AU", "DISTORTION", "NAM", "FREE", "GPL"],
+      "site_downloads": "https://www.monolitbeatz.com/api/downloads",
       "assets": {
         "windows": ["-Windows.zip"],
         "mac": ["-macOS.zip"],

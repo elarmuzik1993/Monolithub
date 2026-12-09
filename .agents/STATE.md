@@ -9,26 +9,25 @@
   `catalog.json` is what a human writes, `tools/hub_catalog.py` fills in version, date, notes, assets and
   counts from the GitHub releases, `hub-catalog.yml` runs it every morning and commits the result.
 - One plugin: Sledge Distortion (`elarmuzik1993/Distortion`, v2.5.0, 185 downloads), all three systems, in FX.
+  Its count is one total: GitHub's plus the website's (`catalog.json` `site_downloads` → `download_count`).
 - The look is the site's: `rgb(204, 0, 0)` on near-black, the M mark in `res/`, Bebas Neue for headings, names,
   status and buttons, Inter for text. Both fonts subset to Latin, ~290 KB.
 - Verified 2026-12-09: 175 / 175 installer checks pass. SYNTHS, DRUMS and TOOLS stay hidden while empty.
 
 ## Next
-1. **Decide on the combined-downloads work** (`git log --oneline origin/main..origin/feat/combined-downloads`
-   says whether it is still out): the website's downloads in each card's total, a fix for a relative
-   `--catalog` path read as a web address, a Windows UTF-8 fix in `verify.sh`. It waits on
-   `monolitbeatz.com/api/downloads` but degrades to GitHub's count, so the tag can come before or after.
+1. **Once `curl -s https://www.monolitbeatz.com/api/downloads` shows `download_count`:** run `hub-catalog.yml`;
+   its log should say "N from GitHub + M from the site". Until then it keeps GitHub's count.
 2. **Owner: prove the Mac build, then tag.** `docs/RELEASE.md` steps 1–4 — a Mac-only run of `build.yml`
    first (that job has never run), then `v1.0.0`, its six files, then `hub-catalog.yml`.
 3. **Owner, on a real machine** (step 5): install, update and remove Sledge Distortion once per system. Only
    Linux has been exercised, and only against a made-up archive.
-4. **The website:** nothing links to MONOLITHUB yet; a line on `/distortion` is the cheapest fix.
-5. **Later:** code signing (unsigned today; the README has the SmartScreen and Gatekeeper steps). `hub.json`
+4. **Later:** code signing (unsigned today; the README has the SmartScreen and Gatekeeper steps). `hub.json`
    could move to `www.monolitbeatz.com/hub.json` — one constant in `Catalog.h`.
 
 ## Decisions
 - The catalogue lives here, not on the website: the hub works without a website change, and the site keeps
   serving builds its own way (signed R2 links the hub cannot use, so the hub takes the public GitHub releases).
+  The website (`/hub` page) links here and publishes only a download number, so no Supabase key comes here.
 - VST3 and CLAP go into a `MONOLIT BEATZ` subfolder every DAW scans; AU and LV2 do not, as macOS and many LV2
   hosts only look in their own folder.
 - Sections exist even with one plugin, FX first: the first section always shows, so the row is never empty.

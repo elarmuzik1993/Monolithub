@@ -142,11 +142,14 @@ const PluginInfo* Catalog::find (const juce::String& id) const
     return nullptr;
 }
 
+// A web address has a scheme; anything else is a file, absolute or relative to where the app was started.
 static juce::URL toUrl (const juce::String& s)
 {
+    if (s.contains ("://"))
+        return juce::URL (s);
     if (juce::File::isAbsolutePath (s))
         return juce::URL (juce::File (s));
-    return juce::URL (s);
+    return juce::URL (juce::File::getCurrentWorkingDirectory().getChildFile (s));
 }
 
 bool fetch (const juce::String& url, juce::MemoryBlock& into, juce::String& error, int timeoutMs)

@@ -68,7 +68,9 @@ the same step.
 
 The list is [`hub.json`](hub.json) in this repository. `catalog.json` holds what a human writes — the name, the
 text, the picture, the section — and `tools/hub_catalog.py` fills in the version, the date, the release notes,
-the downloads and the download counts from each plugin's GitHub releases. The workflow
+the downloads and the download counts from each plugin's GitHub releases. A plugin with a `site_downloads`
+address in `catalog.json` (Sledge Distortion: monolitbeatz.com's `/api/downloads`) also gets the website's own
+download count added, so the hub shows one total; if the site doesn't answer, the last total stays. The workflow
 [`hub-catalog.yml`](.github/workflows/hub-catalog.yml) runs it every morning and commits the result, so a plugin's
 release reaches every hub within a day without anyone editing a file here. The downloads come straight from the
 GitHub releases.
@@ -91,7 +93,7 @@ JUCE 8 comes from GitHub (or `-DMONOLITHUB_JUCE_DIR=/path/to/JUCE`). On Linux: `
 libxrandr-dev libxinerama-dev libxcursor-dev libxcomposite-dev libxrender-dev libfreetype-dev
 libfontconfig1-dev libcurl4-openssl-dev`.
 
-For testing, the app takes `--catalog <url or file>`, `--home <folder>` (a made-up home for the plugin folders),
+For testing, the app takes `--catalog <url or file>` (a file absolute or relative to where it starts), `--home <folder>` (a made-up home for the plugin folders),
 `--data <folder>`, `--install ID,ID` and `--shot picture.png` (a picture of the window, then it quits).
 
 Releasing: raise `VERSION`, write the notes in `CHANGES.md`, tag `v<version>` and push the tag. The build
