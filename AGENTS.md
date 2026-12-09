@@ -38,6 +38,7 @@ MPL-2.0); keep the licence and the credit in README.md.
 | `tools/make_assets.py` | The wordmark → `res/logo.png` and `res/icon.png` |
 | `fonts/`, `res/` | What the app carries: the two fonts, the M mark, the icon |
 | `.github/workflows/` | `build.yml` (build, test, release), `hub-catalog.yml` (refresh hub.json daily) |
+| `docs/RELEASE.md` | The runbook: proving the Mac build, tagging, the release's files, refreshing hub.json |
 
 ## Commands
 | Task | Command |
@@ -48,6 +49,7 @@ MPL-2.0); keep the licence and the credit in README.md.
 | Installer tests only | `build/MONOLITHUBTests_artefacts/Release/MONOLITHUBTests` |
 | Refresh the plugin list | `python3 tools/hub_catalog.py` |
 | A picture of the window | `xvfb-run -a build/.../MONOLITHUB --catalog <file> --home <dir> --data <dir> --shot out.png` |
+| Cut a release | `docs/RELEASE.md` — the Mac build first, then the tag, then `hub-catalog.yml` |
 
 ## Conventions
 - Colours come from `monolithub::colours` (the site's `:root`), fonts from `Look::display()` (Bebas Neue,
